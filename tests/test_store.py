@@ -42,13 +42,12 @@ def _wrote(con, *authors):
     return [Hosts(con, "comp").wrote({"author_name": name, "author_username": username}) for name, username in authors]
 
 
-def test_a_host_with_a_username_is_not_known_by_a_display_name_that_anyone_can_take(tmp_path):
+def test_a_host_is_known_by_username_and_by_display_name_only_where_no_username_is_given(tmp_path):
     con = connect(tmp_path / "store.db")
-    con.executemany("INSERT INTO topics (id, comp, author_name, author_username, is_sticky, first_seen) VALUES (?, 'comp', ?, ?, 1, 't')",
-                    [(1, "Host H", "hosth"), (2, "Host H", None), (3, "Second Host", None)])
+    con.execute("INSERT INTO topics (id, comp, author_name, author_username, is_sticky, first_seen) "
+                "VALUES (1, 'comp', 'Host H', 'hosth', 1, 't')")
     assert _wrote(con, ("Host H", "hosth"), ("Renamed", "hosth"), ("Host H", "impostor"), ("Host H", None), ("hosth", None)) == [
-        True, True, False, False, False]
-    assert _wrote(con, ("Second Host", None), ("Second Host", "second")) == [True, True]
+        True, True, False, True, False]
 
 
 def _open(con, monkeypatch, now, comp="comp"):

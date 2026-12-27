@@ -40,8 +40,8 @@ def connect(path: Path = DB_PATH) -> sqlite3.Connection:
 class Hosts:
     """The competition's hosts, taken to be the authors of its pinned topics.
 
-    Display names are not unique, so a host is known by username. The display name stands in only for a host whose
-    username Kaggle does not give.
+    A host is known by username. Kaggle gives none with a reply, so there the display name decides. That match can be
+    wrong, because display names are not unique.
     """
 
     def __init__(self, con: sqlite3.Connection, comp: str):
@@ -49,11 +49,13 @@ class Hosts:
             "SELECT author_username, author_name FROM topics WHERE comp = ? AND is_sticky AND author_name IS NOT NULL", (comp,)
         )]
         self.usernames = {username for username, _ in authors if username}
-        self.names = {name for _, name in authors} - {name for username, name in authors if username}
+        self.names = {name for _, name in authors}
 
     def wrote(self, row: sqlite3.Row) -> bool:
         """Whether a host is the author of a message or notebook, from its `author_username` and `author_name`."""
-        return row["author_username"] in self.usernames or row["author_name"] in self.names
+        if row["author_username"]:
+            return row["author_username"] in self.usernames
+        return row["author_name"] in self.names
 
 
 @dataclass(frozen=True)
@@ -100,7 +102,7 @@ def next_window(con: sqlite3.Connection, comp: str, until: str) -> Window:
         "SELECT since, until FROM catchups WHERE comp = ? AND done_at IS NOT NULL ORDER BY until DESC, id DESC LIMIT 1", (comp,)
     ).fetchone()
     if last is None:
-        return Window(days_before(until, FIRST_WINDOW_DAYS), until)
+        return Window(iso(datetime.fromisoformat(until) - timedelta(days=FIRST_WINDOW_DAYS)), until)
     return Window(last["until"], until, previous=last["since"])
 
 
@@ -132,10 +134,6 @@ def finish(con: sqlite3.Connection, comp: str) -> str:
 def utc_now() -> str:
     """Current UTC time as naive ISO text, matching the SDK's timestamp format."""
     return datetime.now(UTC).replace(tzinfo=None).isoformat(timespec="seconds")
-
-
-def days_before(at: str, days: int) -> str:
-    return (datetime.fromisoformat(at) - timedelta(days=days)).isoformat(timespec="seconds")
 
 
 def stamp(at: str) -> str:

@@ -19,12 +19,11 @@ from pathlib import Path
 from kintel import scores
 from kintel.client import KaggleClient
 from kintel.lineage import build_lineage
-from kintel.report import TOP_ROWS, higher_is_better, ranked_scores
-from kintel.store import counted, days_before, iso, next_window, utc_now
+from kintel.report import TOP_ROWS, Report
+from kintel.store import counted, iso, next_window, utc_now
 
 log = logging.getLogger(__name__)
 
-THREAD_DAYS = 14
 NOTEBOOKS_LISTED = 200
 SOURCES_PULLED = 50
 RANKS_LISTED = 100
@@ -37,9 +36,10 @@ def run(con: sqlite3.Connection, client: KaggleClient, comp: str) -> None:
     """Read topics, threads, leaderboard, notebook ranks and notebooks, then rebuild the lineage.
 
     The leaderboard comes before the ranks, which take their direction from it. When it cannot be downloaded, the
-    notebooks are still read.
+    notebooks are still read. Old downloads are deleted last, because the open session's report still needs them when a
+    run fails.
     """
-    collect_threads(con, client, comp, collect_topics(con, client, comp, active_since(con, comp)))
+    collect_threads(con, client, comp, collect_topics(con, client, comp))
     try:
         collect_leaderboard(con, client, comp)
     except Exception as exc:
@@ -47,28 +47,26 @@ def run(con: sqlite3.Connection, client: KaggleClient, comp: str) -> None:
     collect_ranks(con, client, comp)
     collect_notebooks(con, client, comp)
     build_lineage(con, comp)
+    _delete_old(con, comp, "lb_snapshots", "snapshot_at")
+    _delete_old(con, comp, "notebook_score_ranks", "listed_at")
+    con.commit()
 
 
-def active_since(con: sqlite3.Connection, comp: str) -> str:
-    """The time after which a thread must have been active to be read, unless it is pinned.
-
-    That is THREAD_DAYS ago before any session is finished. After that it is where the last finished session's window
-    opened, not where it closed, because that session can have missed a post made while it was collecting. A thread
-    that has not changed since it was read is not read again.
-    """
-    now = utc_now()
-    return next_window(con, comp, now).previous or days_before(now, THREAD_DAYS)
-
-
-def collect_topics(con: sqlite3.Connection, client: KaggleClient, comp: str, since: str) -> set[int]:
+def collect_topics(con: sqlite3.Connection, client: KaggleClient, comp: str) -> set[int]:
     """List the topics, and store the ones that are due. Returns their ids.
 
     A topic is due when it is pinned, was active after `since`, or is in the store with its thread unread, because an
-    earlier run could not read it. A topic already in the store is updated even when it is quiet, because its author
-    is no longer taken for a host once it is unpinned.
+    earlier run could not read it. In a first session `since` is where the window opens. In a later one it is where the
+    last finished session's window opened, not where it closed, because that session can have missed a post made while
+    it was collecting.
+
+    A topic already in the store is updated even when it is quiet, because its author is no longer taken for a host
+    once it is unpinned. The name stored for the author stays, because the listing gives a username as the name. A topic
+    that Kaggle no longer lists counts as read, because no run can read it.
     """
     now, listing = utc_now(), client.topics(comp)
     window = next_window(con, comp, now)
+    since = window.previous or window.since
     read = dict(con.execute("SELECT id, thread_fetched_at IS NOT NULL FROM topics WHERE comp = ?", (comp,)))
     due = {t.id for t in listing if t.is_sticky or not read.get(t.id, True)
            or (iso(t.last_comment_post_date or t.post_date) or now) > since}
@@ -79,17 +77,18 @@ def collect_topics(con: sqlite3.Connection, client: KaggleClient, comp: str, sin
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
             title = excluded.title,
-            author_name = COALESCE(excluded.author_name, topics.author_name),
             last_comment_date = excluded.last_comment_date,
             comment_count = excluded.comment_count,
             is_sticky = excluded.is_sticky
         """,
         [
             (t.id, comp, t.title, t.author_name or None, iso(t.post_date),
-             iso(t.last_comment_post_date), t.comment_count, int(bool(t.is_sticky)), now, window.previous or window.since)
+             iso(t.last_comment_post_date), t.comment_count, int(bool(t.is_sticky)), now, since)
             for t in listing if t.id in due or t.id in read
         ],
     )
+    con.executemany("UPDATE topics SET thread_fetched_at = ? WHERE id = ? AND thread_fetched_at IS NULL",
+                    [(now, id) for id in read.keys() - {t.id for t in listing}])
     con.commit()
     log.info("topics: %d listed", len(listing))
     if len(due) < len(listing):
@@ -214,7 +213,7 @@ def _delete_old(con: sqlite3.Connection, comp: str, table: str, time: str) -> No
 
 
 def collect_leaderboard(con: sqlite3.Connection, client: KaggleClient, comp: str) -> None:
-    """Store one leaderboard download and delete old ones."""
+    """Store one leaderboard download."""
     now = utc_now()
     with tempfile.TemporaryDirectory() as tmp, zipfile.ZipFile(client.leaderboard(comp, Path(tmp))) as zf:
         name = next(n for n in zf.namelist() if n.endswith(".csv"))
@@ -240,7 +239,6 @@ def collect_leaderboard(con: sqlite3.Connection, client: KaggleClient, comp: str
             if username.strip()
         ],
     )
-    _delete_old(con, comp, "lb_snapshots", "snapshot_at")
     con.commit()
     log.info("leaderboard: %d rows", len(rows))
 
@@ -272,7 +270,8 @@ def collect_ranks(con: sqlite3.Connection, client: KaggleClient, comp: str) -> N
     that fails leaves the ranks without scores. The latest leaderboard download shows whether high or low scores win.
     Without one, high scores are assumed to win.
     """
-    now, high_wins = utc_now(), higher_is_better(ranked_scores(con, comp, utc_now()))
+    now = utc_now()
+    high_wins = Report(con, comp, next_window(con, comp, now)).high_wins
     if high_wins is None:
         log.warning("ranks: no leaderboard download shows whether high or low scores win in %s; assuming high", comp)
     listing = client.notebooks_by_score(comp, RANKS_LISTED, low_wins=high_wins is False)
@@ -287,7 +286,6 @@ def collect_ranks(con: sqlite3.Connection, client: KaggleClient, comp: str) -> N
         "INSERT OR REPLACE INTO notebook_score_ranks (comp, listed_at, rank, ref, best_score) VALUES (?, ?, ?, ?, ?)",
         [(comp, now, rank, k.ref, best.get(k.ref)) for rank, k in enumerate(listing, 1)],
     )
-    _delete_old(con, comp, "notebook_score_ranks", "listed_at")
     con.commit()
     log.info("ranks: %s in Kaggle's order by score", counted(len(listing), "notebook"))
 
@@ -342,7 +340,8 @@ def _pull(con: sqlite3.Connection, client: KaggleClient, ref: str) -> None:
             "UPDATE notebooks SET source_fetched_at = ?, kernel_id = ?, kernel_sources = ?, dataset_sources = ?, "
             "model_sources = ? WHERE ref = ?",
             (now, metadata.get("id_no"),
-             *(json.dumps(metadata.get(key) or []) for key in ("kernel_sources", "dataset_sources", "model_sources")), ref),
+             *(json.dumps([source for source in metadata.get(kind) or [] if source])
+               for kind in ("kernel_sources", "dataset_sources", "model_sources")), ref),
         )
 
 
@@ -351,8 +350,7 @@ def _cells(path: Path) -> list[str]:
     text = path.read_text(encoding="utf-8", errors="replace")
     if path.suffix not in JSON_NOTEBOOKS:
         return [text]
-    sources = [cell.get("source", "") for cell in json.loads(text).get("cells", []) if cell.get("cell_type") == "code"]
-    return ["".join(source) if isinstance(source, list) else source for source in sources]
+    return ["".join(cell.get("source", "")) for cell in json.loads(text).get("cells", []) if cell.get("cell_type") == "code"]
 
 
 def split_blocks(source: str) -> list[str]:

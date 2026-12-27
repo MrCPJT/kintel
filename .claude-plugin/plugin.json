@@ -1,6 +1,6 @@
 {
   "name": "kintel",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Catch up on a Kaggle competition you have joined, by reading what is new since your last session.",
   "author": { "name": "Connor Tynan" },
   "repository": "https://github.com/MrCPJT/kintel",

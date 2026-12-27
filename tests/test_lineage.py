@@ -152,8 +152,8 @@ def test_the_earliest_notebook_wins_when_several_share_equally_much(tmp_path):
 
 def test_a_notebook_in_two_competitions_has_a_lineage_in_each(con):
     con.execute("INSERT INTO notebook_comps VALUES ('sister', 'b/fork', 't')")
-    build_lineage(con, "comp")
-    build_lineage(con, "sister")
+    for comp in ("comp", "sister", "comp"):
+        build_lineage(con, comp)
     rows = con.execute("SELECT comp, parent_ref FROM notebook_lineage WHERE ref = 'b/fork' ORDER BY comp")
     assert [tuple(r) for r in rows] == [("comp", "a/base"), ("sister", None)]
 

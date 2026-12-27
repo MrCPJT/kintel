@@ -30,15 +30,6 @@ def _failing(statuses):
     return fetch, calls
 
 
-def test_calls_start_two_seconds_apart(client, monkeypatch):
-    waits = []
-    monkeypatch.setattr(client_module.time, "sleep", waits.append)
-    monkeypatch.setattr(client_module.time, "monotonic", lambda: 100.0)
-    client._call(lambda: None)
-    client._call(lambda: None)
-    assert waits == [2.0]
-
-
 def test_a_call_that_makes_several_requests_is_followed_by_a_gap_for_each(client, monkeypatch):
     clock, starts = [100.0], []
     monkeypatch.setattr(client_module, "time", SimpleNamespace(

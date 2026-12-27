@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 
 from kintel import report, store
-from kintel.report import Report, cuts, higher_is_better, medal_ranks, ranked_scores
+from kintel.report import Report, cuts, higher_is_better, medal_ranks
 from kintel.store import Window, connect
 
 SINCE, UNTIL = "2026-05-07T00:00:00", "2026-05-10T00:00:00"
@@ -35,8 +35,7 @@ def _message(con, id, author, posted=INSIDE, stored=INSIDE, text="hello", topic=
 def _claims(con, *rows, posted=INSIDE, author="Alice", summary="Blend.", comp="comp", topic=1):
     for id, lb, cv in rows:
         _message(con, id, author, posted, topic=topic)
-        con.execute("INSERT INTO claims (comp, message_id, author_name, stated_at, kind, cv, lb, summary, quote) "
-                    "VALUES (?, ?, ?, ?, 'score_report', ?, ?, ?, 'q')", (comp, id, author, posted, cv, lb, summary))
+        con.execute("INSERT INTO claims (comp, message_id, cv, lb, summary) VALUES (?, ?, ?, ?, ?)", (comp, id, cv, lb, summary))
         con.execute("UPDATE messages SET extracted = 1 WHERE id = ?", (id,))
 
 
@@ -57,15 +56,13 @@ def _notebook(con, ref, ran=INSIDE, listed=INSIDE, fetched=INSIDE, changed=INSID
     con.execute("INSERT INTO notebook_lineage VALUES ('comp', ?, ?, ?)", (ref, parent, share))
 
 
-def test_ranked_scores_come_from_the_latest_download_without_benchmarks_or_unscored_teams(con):
+def test_scores_come_from_the_latest_download_without_benchmarks_or_unscored_teams(con):
     con.executemany(
         "INSERT INTO lb_snapshots (comp, snapshot_at, team_id, rank, score) VALUES ('comp', ?, ?, ?, ?)",
         [("2026-05-01", 1, 1, 9.0), ("2026-05-02", 0, 0, 1.0), ("2026-05-02", 1, 2, 7.5), ("2026-05-02", 2, 1, 6.5),
          ("2026-05-02", 3, 3, None)],
     )
-    assert ranked_scores(con, "comp", "2026-05-03") == [6.5, 7.5] == Report(con, "comp", WINDOW).scores
-    assert ranked_scores(con, "comp", "2026-05-01") == [9.0]
-    assert ranked_scores(con, "other", "2026-05-03") == []
+    assert Report(con, "comp", WINDOW).scores == [6.5, 7.5]
 
 
 def test_direction_comes_from_the_first_and_last_ranked_scores():
@@ -127,7 +124,7 @@ def _authors(con):
 
 
 def test_posts_are_quoted_in_full_with_new_threads_and_hosts_first_then_by_rank(forum):
-    _board(forum, (0.9, "Top"), (0.8, "Pair", "alpha", "beta"), (0.7, "Last"))
+    _board(forum, (0.9, "Top"), (0.8, "Pair", "alpha", "beta"), (0.7, "Nobody", "n"))
     acts, lines = Report(forum, "comp", WINDOW).discussion()
     assert acts == ["Read 1 host post, message 12."]
     assert lines[0].startswith("1 new thread, 4 messages.")
@@ -137,16 +134,16 @@ def test_posts_are_quoted_in_full_with_new_threads_and_hosts_first_then_by_rank(
 
 - message 12, Host H, host:
 
-    Allowed.
-    # Now [image]
+      Allowed.
+      # Now [image]
 
 - message 11, Alice A, #2 of 3 (top 67%):
 
-    CV 0.9
+      CV 0.9
 
-- message 10, Nobody, not matched to the leaderboard:
+- message 10, Nobody, #3 of 3 (top 100%):
 
-    Is it allowed?
+      Is it allowed?
 
 ### Replies in earlier threads
 
@@ -154,7 +151,7 @@ def test_posts_are_quoted_in_full_with_new_threads_and_hosts_first_then_by_rank(
 
 - message 13, Alice A, #2 of 3 (top 67%):
 
-    Bump
+      Bump
 """
 
 
@@ -187,7 +184,7 @@ def test_a_username_decides_who_an_author_is_whatever_the_display_name(forum):
 
 def test_a_score_that_ten_teams_share_is_named_beside_the_author(forum):
     _board(forum, 0.9, *[0.5] * 3, (0.5, "Own", "alpha"), *[0.5] * 6)
-    assert _authors(forum)[11] == "#5 of 11 (top 45%), score shared by 10 teams"
+    assert _authors(forum)[11] == "#5 of 11 (top 46%), score shared by 10 teams"
 
 
 def test_a_later_window_holds_posts_the_last_collect_missed_and_none_it_held(forum):
@@ -271,6 +268,7 @@ def test_a_notebook_that_climbs_into_the_top_rows_is_new(listed, monkeypatch):
 def test_a_better_top_score_is_an_action_whichever_way_the_board_runs(listed, old, new, board, acts):
     _board(listed, *board)
     listed.execute("UPDATE notebook_score_ranks SET best_score = CASE listed_at WHEN ? THEN ? ELSE ? END", (OUTSIDE, old, new))
+    listed.execute("INSERT INTO notebook_score_ranks VALUES ('comp', ?, 2, 'b/fork', 0.1)", (OUTSIDE,))
     expected = [f"Read `b/fork`. The best public notebook score went from {old} to {new}."] if acts else []
     assert _top(listed)[0][:-1] == expected
 
@@ -288,7 +286,7 @@ def test_other_notebooks_leave_out_the_top_and_count_near_copies_under_their_par
         "- `e/ranked` (\\[x\\](y)), #1 of 1 (top 100%), no parent among the notebooks read",
         "- `d/edit` (Edit), not matched to the leaderboard, shares about 60% of its code with `a/base`",
         "- `g/stale` (untitled), not matched to the leaderboard, latest code not read",
-        "- 2 more notebooks with at least 95% of the code of `a/base`"]
+        "- 2 more notebooks with at least 95% of the code also in `a/base`"]
 
 
 def test_a_later_window_holds_notebooks_that_are_new_changed_or_waiting_to_be_read(con):
@@ -303,18 +301,21 @@ def test_a_later_window_holds_notebooks_that_are_new_changed_or_waiting_to_be_re
     assert [line.split("`")[1][:3] for line in Report(con, "comp", LATER).other_notebooks()] == ["n/a", "n/b", "n/c", "n/d"]
 
 
-def test_a_claim_in_the_top_tenth_of_the_board_is_an_action(con):
+def test_claims_with_a_score_come_first_and_one_in_the_top_tenth_of_the_board_is_an_action(con):
     _board(con, *[0.9 - 0.01 * i for i in range(20)])
-    _claims(con, (10, 0.89, None), (11, 0.88, None), (12, None, 0.95))
-    acts, lines = Report(con, "comp", WINDOW).measured_claims()
-    assert acts == ["Read message 10. Alice claims LB 0.89, which would place in the top 10% of 20 teams."]
-    assert lines == ["- Alice (message 10), LB 0.89: Blend.", "- Alice (message 11), LB 0.88: Blend.", "- Alice (message 12), CV 0.95: Blend."]
+    _claims(con, (13, None, None))
+    _claims(con, (14, None, None), posted="2026-05-09T09:00:00")
+    _claims(con, (10, 0.88, None), (11, 0.89, 0.9), (12, None, 0.95))
+    acts, lines = Report(con, "comp", WINDOW).window_claims()
+    assert acts == ["Read message 11. Alice claims LB 0.89, which would place in the top 10% of 20 teams."]
+    assert lines == ["- Alice (message 11), LB 0.89, CV 0.9: Blend.", "- Alice (message 10), LB 0.88: Blend.",
+                     "- Alice (message 12), CV 0.95: Blend.", "- Alice (message 14): Blend.", "- Alice (message 13): Blend."]
 
 
 def test_a_low_claim_wins_when_lower_is_better(con):
     _board(con, *[5.0 + i for i in range(20)])
     _claims(con, (10, 6.0, None), (11, 24.0, None), (12, 6.5, None))
-    acts, lines = Report(con, "comp", WINDOW).measured_claims()
+    acts, lines = Report(con, "comp", WINDOW).window_claims()
     assert len(acts) == 1 and "message 10" in acts[0] and [line.split()[3][:2] for line in lines] == ["10", "12", "11"]
 
 
@@ -322,7 +323,7 @@ def test_a_low_claim_wins_when_lower_is_better(con):
 def test_a_claim_with_nothing_to_compare_with_is_listed_and_is_no_action(con, scores):
     _board(con, *scores)
     _claims(con, (10, 0.99, None))
-    assert Report(con, "comp", WINDOW).measured_claims() == ([], ["- Alice (message 10), LB 0.99: Blend."])
+    assert Report(con, "comp", WINDOW).window_claims() == ([], ["- Alice (message 10), LB 0.99: Blend."])
 
 
 def test_claims_from_deleted_posts_and_from_other_windows_are_left_out_and_unread_messages_are_counted(con):
@@ -331,21 +332,23 @@ def test_claims_from_deleted_posts_and_from_other_windows_are_left_out_and_unrea
     con.execute("UPDATE messages SET is_deleted = 1 WHERE id = 11")
     _message(con, 13, "Bob")
     _message(con, 14, "Bob", posted="2026-05-01T10:00:00")
-    assert Report(con, "comp", WINDOW).measured_claims()[1] == [
+    assert Report(con, "comp", WINDOW).window_claims()[1] == [
         "- Alice (message 10), LB 0.5: Blend.", "", "This list may be short, because no model has read 1 message from this window."]
 
 
-def test_techniques_from_every_session_are_counted_by_message(con):
+def test_techniques_with_several_authors_are_counted_over_every_session_without_deleted_posts(con):
     _claims(con, (10, None, None), (11, None, None), (12, None, None), posted="2026-01-01T00:00:00")
-    con.execute("UPDATE claims SET technique = CASE message_id WHEN 12 THEN 'lora' ELSE 'groupkfold' END")
-    con.execute("INSERT INTO claims (comp, message_id, kind, technique, summary, quote) VALUES ('comp', 12, 'resource', 'lora', 's', 'q')")
-    assert Report(con, "comp", WINDOW).techniques() == ["groupkfold (2), lora (1)"]
+    _claims(con, (13, None, None), (14, None, None), author="Bob")
+    _claims(con, (15, None, None), author=None)
+    con.execute("UPDATE claims SET technique = CASE WHEN message_id IN (12, 14) THEN 'lora' ELSE 'groupkfold' END")
+    con.execute("UPDATE messages SET is_deleted = 1 WHERE id = 14")
+    assert Report(con, "comp", WINDOW).techniques() == ["groupkfold (3)"]
 
 
 def test_an_empty_store_gives_a_report_with_nothing_to_act_on(con):
     text = _text(con, comp="other")
     for line in ("Nothing to act on.", "No leaderboard download yet.", "No notebook listing yet.",
-                 "No claim from this window states a score.", "0 new threads, 0 messages."):
+                 "No claims from this window.", "0 new threads, 0 messages."):
         assert line in text
 
 
@@ -365,11 +368,12 @@ def test_hostile_text_stays_on_its_line_and_opens_no_link(con):
     _notebook(con, "e/x", title=evil)
     _message(con, 10, evil, text=evil)
     _claims(con, (11, 0.95, None), author=evil, summary=evil)
+    _claims(con, (12, None, None), author="Bob")
     con.execute("UPDATE claims SET technique = ?", (evil,))
     text = _text(con)
     assert text.count("\n## Act\n") == 1 and "\n- Read 9" not in text
-    assert text.count(" [x]") == 1 and f"- message 10, {safe}, host:\n\n    Eve | [x](http://e)\n    ## Act\n" in text
-    for line in (f"**{safe}** (topic 1)", f"| 1 | {safe} | 0.9 |", f"- `e/x` ({safe}),", f"- {safe} (message 11), LB 0.95: {safe}", f"\n{safe} (1)\n"):
+    assert text.count(" [x]") == 1 and f"- message 10, {safe}, host:\n\n      Eve | [x](http://e)\n      ## Act\n" in text
+    for line in (f"**{safe}** (topic 1)", f"| 1 | {safe} | 0.9 |", f"- `e/x` ({safe}),", f"- {safe} (message 11), LB 0.95: {safe}", f"\n{safe} (2)\n"):
         assert line in text
 
 

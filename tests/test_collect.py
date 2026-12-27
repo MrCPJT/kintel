@@ -8,7 +8,7 @@ import pytest
 
 from kintel import collect
 from kintel.collect import block_hash, decompose, split_blocks, thread_rows
-from kintel.store import connect
+from kintel.store import Hosts, connect
 
 NOW = "2026-05-20T12:00:00"
 
@@ -24,16 +24,7 @@ def _session(con, since, until, done="t"):
     con.execute("INSERT INTO catchups (comp, since, until, done_at) VALUES ('comp', ?, ?, ?)", (since, until, done))
 
 
-def test_threads_go_back_14_days_until_a_session_is_finished_then_to_where_its_window_opened(con):
-    assert collect.active_since(con, "comp") == "2026-05-06T12:00:00"
-    _session(con, "2026-05-10T00:00:00", "2026-05-13T00:00:00", done=None)
-    assert collect.active_since(con, "comp") == "2026-05-06T12:00:00"
-    _session(con, "2026-05-10T00:00:00", "2026-05-13T00:00:00")
-    _session(con, "2026-05-13T00:00:00", "2026-05-16T00:00:00")
-    assert collect.active_since(con, "comp") == "2026-05-13T00:00:00"
-
-
-def _topic(id, posted, last=None, sticky=False, comments=0, author="Opener"):
+def _topic(id, posted, last=None, sticky=False, comments=0, author="opener"):
     return Obj(id=id, title=f"T{id}", author_name=author, post_date=posted, last_comment_post_date=last,
                comment_count=comments, is_sticky=sticky)
 
@@ -42,27 +33,35 @@ def test_only_pinned_and_recent_topics_are_stored_and_the_rest_are_counted_in_th
     old, new = datetime(2026, 1, 1), datetime(2026, 5, 19)
     listing = [_topic(1, old, sticky=True), _topic(2, old, new), _topic(3, new), _topic(4, old, old), _topic(5, old)]
     client = Obj(topics=lambda comp: listing)
-    assert collect.collect_topics(con, client, "comp", "2026-05-06T12:00:00") == {1, 2, 3}
+    assert collect.collect_topics(con, client, "comp") == {1, 2, 3}
     assert [r[0] for r in con.execute("SELECT id FROM topics ORDER BY id")] == [1, 2, 3]
     assert "topics: 5 listed" in caplog.text
-    assert "topics: left out 2 topics with no activity since 2026-05-06T12:00:00" in caplog.text
+    assert "topics: left out 2 topics with no activity since 2026-05-17T12:00:00" in caplog.text
 
 
-def test_a_stored_topic_is_updated_when_it_is_unpinned_and_quiet_and_keeps_a_known_author(con):
+def test_a_stored_topic_is_updated_when_it_is_unpinned_and_quiet(con):
     old = datetime(2026, 1, 1)
-    collect.collect_topics(con, Obj(topics=lambda comp: [_topic(1, old, sticky=True)]), "comp", NOW)
+    collect.collect_topics(con, Obj(topics=lambda comp: [_topic(1, old, sticky=True)]), "comp")
     con.execute("UPDATE topics SET thread_fetched_at = ?", (NOW,))
-    assert collect.collect_topics(con, Obj(topics=lambda comp: [_topic(1, old, author="")]), "comp", NOW) == set()
-    assert tuple(con.execute("SELECT is_sticky, author_name FROM topics").fetchone()) == (0, "Opener")
+    assert collect.collect_topics(con, Obj(topics=lambda comp: [_topic(1, old)]), "comp") == set()
+    assert con.execute("SELECT is_sticky FROM topics").fetchone()[0] == 0
 
 
-def test_a_topic_remembers_what_was_old_when_it_was_stored(con):
-    listing = [_topic(1, datetime(2026, 5, 19))]
-    collect.collect_topics(con, Obj(topics=lambda comp: listing), "comp", "2026-05-06")
+def test_topics_are_due_from_where_the_window_opens_or_later_from_where_the_last_finished_one_opened(con):
+    listing = [_topic(day, datetime(2026, 1, 1), datetime(2026, 5, day)) for day in (9, 12, 14, 18)]
+    client = Obj(topics=lambda comp: listing)
+    _session(con, "2026-05-10T00:00:00", "2026-05-13T00:00:00", done=None)
+    assert collect.collect_topics(con, client, "comp") == {18}
     _session(con, "2026-05-10T00:00:00", "2026-05-13T00:00:00")
-    listing.append(_topic(2, datetime(2026, 5, 19)))
-    collect.collect_topics(con, Obj(topics=lambda comp: listing), "comp", "2026-05-06")
-    assert [r[0] for r in con.execute("SELECT new_from FROM topics ORDER BY id")] == ["2026-05-17T12:00:00", "2026-05-10T00:00:00"]
+    assert collect.collect_topics(con, client, "comp") == {12, 14, 18}
+    new_from = dict(con.execute("SELECT id, new_from FROM topics").fetchall())
+    assert new_from == {12: "2026-05-10T00:00:00", 14: "2026-05-10T00:00:00", 18: "2026-05-17T12:00:00"}
+
+
+def test_a_topic_deleted_before_it_could_be_read_no_longer_counts_as_unread(con):
+    _stored_topics(con, (1, 0, 0, None, None, None), (2, 0, 0, None, None, None))
+    collect.collect_topics(con, Obj(topics=lambda comp: [_topic(2, T0)]), "comp")
+    assert [r[0] for r in con.execute("SELECT thread_fetched_at FROM topics ORDER BY id")] == [NOW, None]
 
 
 class ThreadClient:
@@ -112,6 +111,14 @@ def test_threads_are_read_only_when_new_or_changed(con, caplog):
     assert client.asked == [1, 3, 4]
 
 
+def test_a_hosts_reply_is_known_by_display_name_although_the_listing_gives_the_username(con):
+    client = ThreadClient()
+    client.topics = lambda comp: [_topic(1, T0, sticky=True, author="opener")]
+    for _ in range(2):
+        collect.collect_threads(con, client, "comp", collect.collect_topics(con, client, "comp"))
+        assert Hosts(con, "comp").wrote({"author_name": "Opener", "author_username": None})
+
+
 def test_a_thread_that_is_not_due_is_not_read(con):
     _stored_topics(con, (1, 0, 5, "2026-04-01T00:00:00", "2026-03-01T00:00:00", 4), (2, 1, 5, "2026-04-01T00:00:00", None, None))
     client = ThreadClient()
@@ -124,17 +131,19 @@ def test_a_thread_that_fails_is_reported_and_stays_due_until_it_is_read(con, cap
     old, client = datetime(2026, 1, 1), ThreadClient(broken={1, 2})
     listing = Obj(topics=lambda comp: [_topic(1, old, old, comments=1), _topic(2, old, old)])
 
-    def run(since):
-        due = collect.collect_topics(con, listing, "comp", since)
+    def run():
+        due = collect.collect_topics(con, listing, "comp")
         collect.collect_threads(con, client, "comp", due)
         return due
 
-    assert run("2025-12-01") == {1, 2}
+    _session(con, "2025-12-01T00:00:00", "2025-12-04T00:00:00")
+    assert run() == {1, 2}
     assert "threads: 2 of 2 could not be read; run the command again to retry them" in caplog.text
-    assert run("2026-05-01") == {1, 2}
+    _session(con, "2026-05-01T00:00:00", "2026-05-04T00:00:00")
+    assert run() == {1, 2}
     client.broken = ()
-    assert run("2026-05-01") == {1, 2}
-    assert run("2026-05-01") == set()
+    assert run() == {1, 2}
+    assert run() == set()
 
 
 def test_a_thread_read_again_takes_edits_and_deletions_and_keeps_when_it_was_first_seen(con, monkeypatch):
@@ -206,7 +215,7 @@ class NotebookClient:
             raise RuntimeError("404")
         path = dest / "nb.py"
         path.write_text(self.source)
-        return path, {"id_no": 7, "dataset_sources": ["a/data"]}
+        return path, {"id_no": 7, "dataset_sources": ["", "a/data"]}
 
 
 def _refs(con, comp):
@@ -324,16 +333,28 @@ def _times(con, table, time):
     return [r[0] for r in con.execute(f"SELECT DISTINCT {time} FROM {table} WHERE comp = 'comp' ORDER BY 1")]
 
 
-def test_only_the_last_download_and_the_one_before_the_window_are_kept(con, monkeypatch):
+class WholeClient(BoardClient, NotebookClient):
+    def topics(self, comp):
+        return []
+
+
+def test_a_run_keeps_the_last_download_and_the_one_before_the_window_and_deletes_none_when_it_fails(con, monkeypatch):
     _session(con, "2026-05-01T00:00:00", "2026-05-03T12:00:00")
     con.execute("INSERT INTO lb_snapshots (comp, snapshot_at, team_id) VALUES ('sister', '2026-01-01', 1)")
+    client = WholeClient(ranked=["a/good"])
     for day in range(1, 8):
         monkeypatch.setattr(collect, "utc_now", lambda: f"2026-05-0{day}T00:00:00")
-        collect.collect_leaderboard(con, BoardClient(), "comp")
-        collect.collect_ranks(con, NotebookClient(ranked=["a/good"]), "comp")
+        collect.run(con, client, "comp")
     kept = ["2026-05-03T00:00:00", "2026-05-07T00:00:00"]
     assert _times(con, "lb_snapshots", "snapshot_at") == _times(con, "notebook_score_ranks", "listed_at") == kept
     assert con.execute("SELECT COUNT(*) FROM lb_snapshots WHERE comp = 'sister'").fetchone()[0] == 1
+
+    monkeypatch.setattr(collect, "utc_now", lambda: "2026-05-08T00:00:00")
+    monkeypatch.setattr(client, "recent_notebooks", lambda comp, limit: 1 / 0)
+    with pytest.raises(ZeroDivisionError):
+        collect.run(con, client, "comp")
+    kept.append("2026-05-08T00:00:00")
+    assert _times(con, "lb_snapshots", "snapshot_at") == _times(con, "notebook_score_ranks", "listed_at") == kept
 
 
 def test_ranks_store_kaggles_order_and_add_notebooks_the_date_listing_missed(con, monkeypatch):
@@ -374,7 +395,7 @@ def test_a_run_reads_the_leaderboard_before_the_ranks_and_goes_on_without_it(con
             return {7}
         monkeypatch.setattr(collect, name, step)
     collect.run(con, "client", "comp")
-    assert ran == [("collect_topics", ("2026-05-06T12:00:00",)), ("collect_threads", ({7},)), ("collect_leaderboard", ()),
+    assert ran == [("collect_topics", ()), ("collect_threads", ({7},)), ("collect_leaderboard", ()),
                    ("collect_ranks", ()), ("collect_notebooks", ()), ("build_lineage", ())]
     assert ("leaderboard: the download failed, so standings come from an earlier one: 404" in caplog.text) is bool(failing)
 
@@ -394,11 +415,11 @@ def test_decompose_reads_only_the_code_cells_of_a_notebook(tmp_path, suffix):
     path = tmp_path / f"demo{suffix}"
     path.write_text(json.dumps({"cells": [
         {"cell_type": "markdown", "source": ["# Title\n", "\n", "Intro"]},
-        {"cell_type": "code", "source": "import numpy as np\n\nprint(np.pi)"},
-        {"cell_type": "code", "source": ""},
+        {"cell_type": "code", "source": ["import numpy as np\n", "\n", "print(np.pi)"]},
+        {"cell_type": "code", "source": "x = 1"},
     ]}))
     version, blocks = decompose(path)
-    assert blocks == {block_hash(text): len(text) for text in ("import numpy as np", "print(np.pi)")}
+    assert blocks == {block_hash(text): len(text) for text in ("import numpy as np", "print(np.pi)", "x = 1")}
     assert decompose(path)[0] == version
 
 

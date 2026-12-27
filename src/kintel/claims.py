@@ -1,7 +1,7 @@
 """Queue forum messages for claim extraction and store the claims a model returns.
 
-Extraction itself runs in a Claude Code session, under the agent in agents/claim-extractor.md, which defines each
-kind. This module only prepares batches and checks what comes back.
+Extraction itself runs in a Claude Code session, under the agent in agents/claim-extractor.md, which says what a
+claim is. This module only prepares batches and checks what comes back.
 """
 
 import json
@@ -11,13 +11,12 @@ import sqlite3
 import unicodedata
 from pathlib import Path
 
-from kintel.store import Hosts, Window, stamp, utc_now
+from kintel.store import Window, stamp, utc_now
 
-KINDS = {"technique_result", "validation", "data_insight", "host_ruling", "score_report", "resource"}
 PARENT_CHARS = 400
 QUOTE_WORDS = 20
 BATCH_SIZE = 40
-NUMBER = re.compile(r"\d*\.?\d+(?:e[+-]?\d+)?", re.IGNORECASE)
+NUMBER = re.compile(r"(\d*\.?\d+(?:e[+-]?\d+)?)(\s*(?:%|percent))?", re.IGNORECASE)
 LINK = re.compile(r"!?\[([^\]]*)\]\([^)]*\)")
 MARKS = re.compile(r"[*_`~\\]|^\s*[>#]+", re.MULTILINE)
 PUNCTUATION = str.maketrans("\u2018\u2019\u201c\u201d\u2013\u2014\u2212", "''\"\"---")
@@ -43,14 +42,11 @@ def waiting(con: sqlite3.Connection, comp: str, window: Window) -> int:
 
 def queue(con: sqlite3.Connection, comp: str, window: Window) -> list[dict]:
     """The messages that `waiting` counts, with their thread title and parent for context."""
-    rows = _waiting(
+    return [dict(r) for r in _waiting(
         con, comp, window,
-        "m.id, m.author_name, m.author_username, m.post_date, t.title, m.markdown, p.author_name AS parent_author, "
+        "m.id, m.author_name, m.post_date, t.title, m.markdown, p.author_name AS parent_author, "
         f"substr(p.markdown, 1, {PARENT_CHARS}) AS parent_text",
-    ).fetchall()
-    hosts = Hosts(con, comp)
-    return [{**{name: r[name] for name in r.keys() if name != "author_username"},
-             "author_role": "host" if hosts.wrote(r) else "competitor"} for r in rows]
+    )]
 
 
 def write_batches(messages: list[dict], folder: Path, size: int = BATCH_SIZE) -> list[Path]:
@@ -82,27 +78,28 @@ def _number(value) -> float | None:
 
 
 def _states(text: str, score: float) -> bool:
-    """Whether the text holds the number, which may have a decimal comma, commas between thousands or a percent sign.
+    """Whether the text holds the number, which may have a decimal comma, commas between thousands, or a percent
+    sign or the word after it.
 
     The sign of the number is not compared.
     """
     text = unicodedata.normalize("NFKC", text)
-    found = {float(n) for version in (text, text.replace(",", "."), text.replace(",", "")) for n in NUMBER.findall(version)}
-    return any(math.isclose(abs(score), number * scale) for number in found for scale in (1, 0.01))
+    versions = (text, text.replace(",", "."), text.replace(",", ""))
+    found = [(float(number), percent) for version in versions for number, percent in NUMBER.findall(version)]
+    return any(math.isclose(abs(score), n) or percent and math.isclose(abs(score), n / 100) for n, percent in found)
 
 
-def _checked(claim: dict, message: sqlite3.Row, hosts: Hosts) -> dict:
-    """The claim with its scores as numbers. Raises ValueError naming the message when any field is wrong."""
+def _checked(claim: dict, message: sqlite3.Row) -> dict:
+    """The claim with its scores as numbers. Raises ValueError naming the message when a field is wrong.
+
+    The quote ties the claim to the message and is not stored. Any field that is not named here is ignored.
+    """
     where = f"message {message['id']}"
-    for field in ("kind", "technique", "effect", "summary", "quote"):
+    for field in ("technique", "summary", "quote"):
         if not isinstance(claim.get(field), str | None):
             raise ValueError(f"{where}: {field} is not text: {claim[field]!r}")
-    if claim.get("kind") not in KINDS:
-        raise ValueError(f"{where}: unknown kind {claim.get('kind')!r}")
     if not (claim.get("summary") or "").strip():
         raise ValueError(f"{where}: claim without a summary")
-    if claim["kind"] == "host_ruling" and not hosts.wrote(message):
-        raise ValueError(f"{where}: host_ruling from {message['author_name']}, who is not a host")
     quote = claim.get("quote") or ""
     if not _normal(quote):
         raise ValueError(f"{where}: claim without a quote")
@@ -125,8 +122,7 @@ def _message(con: sqlite3.Connection, comp: str, message_id) -> sqlite3.Row:
     if not isinstance(message_id, int | str) or not str(message_id).isdecimal():
         raise ValueError(f"message_id is not a whole number: {message_id!r}")
     row = con.execute(
-        "SELECT m.id, m.author_name, m.author_username, m.post_date, m.markdown "
-        "FROM messages m JOIN topics t ON t.id = m.topic_id WHERE m.id = ? AND t.comp = ?",
+        "SELECT m.id, m.markdown FROM messages m JOIN topics t ON t.id = m.topic_id WHERE m.id = ? AND t.comp = ?",
         (str(message_id), comp),
     ).fetchone()
     if row is None:
@@ -143,7 +139,7 @@ def add(con: sqlite3.Connection, comp: str, path: Path) -> tuple[int, int]:
     results = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(results, list) or not all(isinstance(r, dict) for r in results):
         raise ValueError(f"{path.name} is not a list of message results")
-    hosts, checked, seen = Hosts(con, comp), [], set()
+    checked, seen = [], set()
     for result in results:
         message, found = _message(con, comp, result.get("message_id")), result.get("claims")
         if message["id"] in seen:
@@ -153,20 +149,13 @@ def add(con: sqlite3.Connection, comp: str, path: Path) -> tuple[int, int]:
             found = []
         if not isinstance(found, list) or not all(isinstance(claim, dict) for claim in found):
             raise ValueError(f"message {message['id']}: claims is not a list of objects")
-        checked.append((message, [_checked(claim, message, hosts) for claim in found]))
+        checked.append((message, [_checked(claim, message) for claim in found]))
     for message, claims in checked:
         con.execute("DELETE FROM claims WHERE message_id = ?", (message["id"],))
         con.executemany(
-            """
-            INSERT INTO claims (comp, message_id, author_name, stated_at, kind, technique, effect, cv, lb, summary, quote)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            [
-                (comp, message["id"], message["author_name"], message["post_date"], c["kind"],
-                 (c.get("technique") or "").strip().lower() or None, c.get("effect"), c["cv"], c["lb"],
-                 c["summary"], c["quote"])
-                for c in claims
-            ],
+            "INSERT INTO claims (comp, message_id, technique, cv, lb, summary) VALUES (?, ?, ?, ?, ?, ?)",
+            [(comp, message["id"], (c.get("technique") or "").strip().lower() or None, c["cv"], c["lb"], c["summary"])
+             for c in claims],
         )
         con.execute("UPDATE messages SET extracted = 1 WHERE id = ?", (message["id"],))
     con.commit()

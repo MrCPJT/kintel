@@ -27,7 +27,7 @@ def _file(tmp_path, *results):
 
 
 def _claim(**fields):
-    return {"kind": "validation", "summary": "Groups folds by harbour", "quote": "GroupKFold by harbour", **fields}
+    return {"summary": "Groups folds by harbour", "quote": "GroupKFold by harbour", **fields}
 
 
 def test_queue_then_add_marks_every_message(con, tmp_path):
@@ -36,22 +36,12 @@ def test_queue_then_add_marks_every_message(con, tmp_path):
                  {"message_id": 11, "claims": []})
     assert claims.add(con, "comp", path) == (2, 1)
     assert claims.queue(con, "comp", WINDOW) == [] and claims.waiting(con, "comp", WINDOW) == 0
-    row = con.execute("SELECT author_name, technique, cv, lb FROM claims").fetchone()
-    assert tuple(row) == ("Alice", "groupkfold", 3.1, 3.4)
+    row = con.execute("SELECT message_id, technique, cv, lb, summary FROM claims").fetchone()
+    assert tuple(row) == (10, "groupkfold", 3.1, 3.4, "Groups folds by harbour")
 
 
-def test_queue_marks_hosts_and_add_rejects_rulings_from_competitors(con, tmp_path):
-    con.execute("UPDATE topics SET is_sticky = 1, author_name = 'Alice'")
-    roles = {m["id"]: m["author_role"] for m in claims.queue(con, "comp", WINDOW)}
-    assert roles == {10: "host", 11: "competitor"}
-    path = _file(tmp_path, {"message_id": 11, "claims": [_claim(kind="host_ruling", quote="Thanks!")]})
-    with pytest.raises(ValueError, match="not a host"):
-        claims.add(con, "comp", path)
-
-
-def test_a_host_ruling_from_a_host_is_stored(con, tmp_path):
-    con.execute("UPDATE topics SET is_sticky = 1, author_name = 'Alice'")
-    path = _file(tmp_path, {"message_id": 10, "claims": [_claim(kind="host_ruling")]})
+def test_a_field_that_is_not_used_is_ignored_whatever_it_holds(con, tmp_path):
+    path = _file(tmp_path, {"message_id": 10, "claims": [_claim(kind="vibes", effect=["+0.02 LB"])]})
     assert claims.add(con, "comp", path) == (1, 1)
 
 
@@ -72,7 +62,6 @@ def test_a_quote_may_differ_in_case_spacing_links_and_markdown_marks(con, tmp_pa
 
 
 @pytest.mark.parametrize("fields, error", [
-    ({"kind": "vibes"}, "message 10: unknown kind 'vibes'"),
     ({"summary": ""}, "message 10: claim without a summary"),
     ({"summary": " \n"}, "message 10: claim without a summary"),
     ({"quote": None}, "message 10: claim without a quote"),
@@ -86,9 +75,7 @@ def test_a_quote_may_differ_in_case_spacing_links_and_markdown_marks(con, tmp_pa
     ({"lb": 10**400}, "message 10: lb is not a number"),
     ({"lb": 3.41}, "message 10: lb is not in the message: 3.41"),
     ({"cv": 0}, "message 10: cv is not in the message: 0"),
-    ({"kind": ["validation"]}, "message 10: kind is not text: ['validation']"),
     ({"technique": ["GroupKFold"]}, "message 10: technique is not text"),
-    ({"effect": ["+0.02 LB"]}, "message 10: effect is not text"),
     ({"summary": {"text": "Groups"}}, "message 10: summary is not text"),
     ({"quote": 3.1}, "message 10: quote is not text: 3.1"),
 ])
@@ -137,14 +124,15 @@ def test_a_file_that_names_a_message_twice_is_refused(con, tmp_path):
 
 
 def test_adding_a_message_again_replaces_its_claims(con, tmp_path):
-    claims.add(con, "comp", _file(tmp_path, {"message_id": 10, "claims": [_claim(), _claim(kind="resource")]}))
+    claims.add(con, "comp", _file(tmp_path, {"message_id": 10, "claims": [_claim(), _claim()]}))
     claims.add(con, "comp", _file(tmp_path, {"message_id": 10, "claims": [_claim(summary="Second reading")]}))
-    assert [tuple(r) for r in con.execute("SELECT kind, summary FROM claims")] == [("validation", "Second reading")]
+    assert [tuple(r) for r in con.execute("SELECT summary FROM claims")] == [("Second reading",)]
 
 
 @pytest.mark.parametrize("text, score, stated", [
     ("LB 0.890", 0.89, True), ("LB .89", 0.89, True), ("LB 0,891", 0.891, True), ("LB 89%", 0.89, True), ("LB 89%", 89, True),
     ("CV -0.45", -0.45, True), ("RMSE 1,234.5", 1234.5, True), ("loss 1.2e-3", 0.0012, True), ("folds 0.5,1", 1, True),
+    ("LB 89 %", 0.89, True), ("LB 89 percent", 0.89, True), ("5 folds, LB up", 0.05, False),
     ("LB 0.8912", 0.89, False), ("LB 0.11", 0.0001, False), ("no number", 0.5, False)])
 def test_a_score_has_to_be_in_the_message_in_some_usual_form(text, score, stated):
     assert claims._states(text, score) is stated

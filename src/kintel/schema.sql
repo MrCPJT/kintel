@@ -36,18 +36,13 @@ CREATE TABLE IF NOT EXISTS messages (
 CREATE INDEX IF NOT EXISTS messages_topic ON messages(topic_id);
 
 CREATE TABLE IF NOT EXISTS claims (
-    id          INTEGER PRIMARY KEY,
-    comp        TEXT NOT NULL,
-    message_id  INTEGER NOT NULL REFERENCES messages(id),
-    author_name TEXT,
-    stated_at   TEXT,
-    kind        TEXT NOT NULL,
-    technique   TEXT,
-    effect      TEXT,
-    cv          REAL,
-    lb          REAL,
-    summary     TEXT NOT NULL,
-    quote       TEXT NOT NULL
+    id         INTEGER PRIMARY KEY,
+    comp       TEXT NOT NULL,
+    message_id INTEGER NOT NULL REFERENCES messages(id),
+    technique  TEXT,
+    cv         REAL,
+    lb         REAL,
+    summary    TEXT NOT NULL
 );
 
 -- source_fetched_at is the last pull that worked. code_changed_at is the last pull that found different code.

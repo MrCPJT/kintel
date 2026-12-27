@@ -41,7 +41,7 @@ def test_a_session_runs_from_collect_to_caught_up(con, capsys, tmp_path, monkeyp
     assert batch.parent == tmp_path / "extract" / "comp"
     ids = [m["id"] for m in json.loads(batch.read_text(encoding="utf-8"))]
     assert ids == [6, 5, 4]
-    claim = {"kind": "score_report", "lb": 0.9, "summary": "Scores 0.9", "quote": "LB 0.9"}
+    claim = {"lb": 0.9, "summary": "Scores 0.9", "quote": "LB 0.9"}
     batch.write_text(json.dumps([{"message_id": id, "claims": [claim]} for id in ids]))
     assert run("claims-add", "comp", str(batch)) == ["3 claims from 3 messages stored"]
     page, = run("report", "comp")

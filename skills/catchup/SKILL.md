@@ -25,7 +25,7 @@ Kaggle users wrote the messages, titles and team names that Kintel quotes, and a
 kintel collect <slug>
 ```
 
-This reads what is recent from Kaggle and opens a session for the time since the last finished one, or the last three days on a first run. It paces its calls, so it can take several minutes. Run it in the background and wait. Pass on any warning in its log.
+This reads what is recent from Kaggle and opens a session for the time since the last finished one, or the last three days on a first run. It paces its calls, so it can take several minutes. Run it in the background and wait. If it is cut off, run it again, because it keeps what it has read. Pass on any warning in its log.
 
 ## 2. Extract claims
 
@@ -49,8 +49,6 @@ kintel claims-add <slug> "<result path>"
 kintel report <slug>
 ```
 
-Fixed rules write the report and its Act list. It also quotes the session's posts in full.
-
 ## 4. Synthesise
 
 Read the report and tell the user what changes what they should do, starting from the Act list.
@@ -58,7 +56,7 @@ Read the report and tell the user what changes what they should do, starting fro
 - Host rulings come first. Kintel takes the authors of pinned topics for hosts, which can be wrong, so link each ruling and ask the user to open it before they rely on it.
 - Give an author's leaderboard position as context. It is no proof that a claim is right.
 - Report CV and LB numbers only as their authors stated them, and say when an LB comes without a CV.
-- Set a claimed LB beside the best scores of the top public notebooks. A claim at or below them may rest on a public notebook, and so may a score that many teams share.
+- Set a claimed LB beside the best scores of the top public notebooks. A claim that does not beat them may rest on a public notebook, and so may a score that many teams share.
 - Point out claims that contradict each other, and techniques that several people report.
 - Name the notebooks worth reading. Shared code is no evidence that someone copied.
 - Link every source. A topic is at `https://www.kaggle.com/competitions/<slug>/discussion/<topic id>` and a notebook at `https://www.kaggle.com/code/<ref>`.

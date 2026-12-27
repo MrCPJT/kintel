@@ -4,7 +4,7 @@ Kintel helps you catch up on a Kaggle competition you have joined. It is a Claud
 
 ```mermaid
 flowchart LR
-    K[Kaggle API] -->|recent items| S[(SQLite store)]
+    K[Kaggle API] -->|threads, notebooks, leaderboard| S[(SQLite store)]
     S -->|new messages| H[Claim extraction by Haiku]
     H -->|checked claims| S
     S --> R[Report by fixed rules]
@@ -21,16 +21,16 @@ You need [Claude Code](https://code.claude.com/docs), [uv](https://docs.astral.s
 /kintel:catchup <slug>
 ```
 
-The slug is the part of the competition's URL after `/competitions/`. The first session covers the last three days, and each later one starts where the last finished one ended. Kintel makes about one request every two seconds, so a first run can take several minutes.
+The slug is the part of the competition's URL after `/competitions/`. The first session covers the last three days, and each later one starts where the last finished one ended. Kintel makes about one request every two seconds, so a first session on a busy competition takes about ten minutes.
 
 ## How it works
 
-1. **Collect.** Python reads pinned and recently active threads, the leaderboard, the top 100 notebooks by score and the 200 run most recently. It reads the code of at most 50 notebooks a run, and keeps only a hash and a length of each block.
-2. **Extract.** Haiku reads each new message and writes down what its author claims, with a short quote. Python rejects a claim whose quote or score is not in the message, and a host ruling from anyone it does not take for a host.
+1. **Collect.** Python reads the pinned threads and those active since your last session, the leaderboard, the top 100 notebooks by score and the 200 run most recently. It reads the code of at most 50 notebooks a run, and keeps only a hash and a length of each block.
+2. **Extract.** Haiku reads each new message and writes down what its author claims, with a short quote. Python rejects a claim whose quote or score is not in the message.
 3. **Report.** Fixed rules write the report, so the same store gives the same page. Its Act list names a better top notebook score, a notebook new to the top 25, a post by a host, and a claimed score that would place in the top 10%. Below that come the leaderboard, the notebooks, the claims and the posts in full.
 4. **Synthesise.** Claude reads the report and tells you what it changes for you, with links.
 
-The report also says which notebooks share code, so you can read one of a group and skip the rest. A notebook's parent is the earlier notebook that shares the most of its code, if that is at least half.
+The report also says which notebooks share code, so you can read one of a group and skip the rest. A notebook's parent is the earlier notebook that shares the most of its code, boilerplate aside, if that is at least half.
 
 ## Limits
 
