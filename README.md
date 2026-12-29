@@ -2,14 +2,9 @@
 
 Kintel helps you catch up on a Kaggle competition you have joined. It is a Claude Code plugin that reads recent forum threads, public notebooks and the leaderboard through Kaggle's official API. Claude then tells you what has changed since your last session and what to look at first.
 
-```mermaid
-flowchart LR
-    K[Kaggle API] -->|threads, notebooks, leaderboard| S[(SQLite store)]
-    S -->|new messages| H[Claim extraction by Haiku]
-    H -->|checked claims| S
-    S --> R[Report by fixed rules]
-    R --> C[Synthesis by Claude]
-```
+<img src="figures/session-overview.svg" alt="One Kintel session. Python collects from Kaggle into a store, a subagent extracts claims from new messages, Python writes the report, and Claude writes the synthesis" width="100%">
+
+One session, numbered by step.
 
 ## Use
 
