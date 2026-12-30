@@ -53,13 +53,14 @@ kintel report <slug>
 
 Read the report and tell the user what changes what they should do, starting from the Act list.
 
-- Host rulings come first. Kintel takes the authors of pinned topics for hosts, which can be wrong, so link each ruling and ask the user to open it before they rely on it.
+- Host rulings come first. Kintel takes the authors of pinned topics for hosts, which can be wrong, so link each ruling and ask the user to open it before they rely on it. A label that starts with `name matches` rests on a display name, which anyone can take.
 - Give an author's leaderboard position as context. It is no proof that a claim is right.
 - Report CV and LB numbers only as their authors stated them, and say when an LB comes without a CV.
-- Set a claimed LB beside the best scores of the top public notebooks. A claim that does not beat them may rest on a public notebook, and so may a score that many teams share.
-- Point out claims that contradict each other, and techniques that several people report.
+- Set a claimed LB beside the best scores of the top public notebooks. A claim that does not beat them may rest on a public notebook, and so may a score that many teams share. One that beats first place is probably a mistake or from another competition.
+- Point out claims that contradict each other, and techniques that several people report. The report counts each name for a technique apart, so join the ones that mean the same.
 - Name the notebooks worth reading. Shared code is no evidence that someone copied.
 - Link every source. A topic is at `https://www.kaggle.com/competitions/<slug>/discussion/<topic id>` and a notebook at `https://www.kaggle.com/code/<ref>`.
+- End with the path of the report, so the user can read the rest.
 
 ## 5. Finish
 

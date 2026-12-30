@@ -4,87 +4,72 @@ from pathlib import Path
 import pytest
 
 from kintel import store
-from kintel.store import Hosts, Window, connect, counted, escape
+from kintel.store import Window, counted, escape, to_number
 
 
-def test_kintel_home_wins_over_the_default(tmp_path):
-    assert store.data_folder({"KINTEL_HOME": str(tmp_path / "store")}) == (tmp_path / "store").resolve()
-    assert store.data_folder({"KINTEL_HOME": "~/store"}) == (Path.home() / "store").resolve()
+@pytest.mark.parametrize(
+    "home, folder", [(None, ".local/share/kintel"), ("", ".local/share/kintel"), ("~/data", "data")]
+)
+def test_kintel_home_wins_over_the_default_folder(monkeypatch, home, folder):
+    monkeypatch.delenv("KINTEL_HOME", raising=False)
+    if home is not None:
+        monkeypatch.setenv("KINTEL_HOME", home)
+    assert store.data_folder() == (Path.home() / folder).resolve()
 
 
-def test_the_data_folder_is_never_beside_the_code():
-    assert store.data_folder({}) == Path.home() / ".local" / "share" / "kintel"
-    assert store.data_folder({"KINTEL_HOME": ""}) == Path.home() / ".local" / "share" / "kintel"
-
-
-def test_connect_applies_the_schema_and_reopens_an_existing_store(tmp_path):
-    path = tmp_path / "new" / "store.db"
-    first = connect(path)
-    first.execute("INSERT INTO topics (id, comp, first_seen) VALUES (1, 'comp', 't')")
-    first.commit()
-    assert connect(path).execute("SELECT comp FROM topics").fetchone()["comp"] == "comp"
-
-
-def test_connect_enforces_foreign_keys(tmp_path):
-    con = connect(tmp_path / "store.db")
+def test_a_store_opens_again_with_its_rows_and_refuses_a_row_without_its_parent(db):
+    with db:
+        db.execute("INSERT INTO topics (id, comp, first_seen) VALUES (1, 'comp', 't')")
+    again = store.connect()
+    assert again.execute("SELECT comp FROM topics").fetchone()["comp"] == "comp"
     with pytest.raises(sqlite3.IntegrityError):
-        con.execute("INSERT INTO messages (id, topic_id, first_seen) VALUES (1, 99, 't')")
+        again.execute("INSERT INTO messages (id, topic_id, first_seen) VALUES (1, 99, 't')")
 
 
-def test_hosts_are_the_authors_of_the_competitions_pinned_topics(tmp_path):
-    con = connect(tmp_path / "store.db")
-    con.executemany("INSERT INTO topics (id, comp, author_name, is_sticky, first_seen) VALUES (?, ?, ?, ?, 't')",
-                    [(1, "comp", "Host H", 1), (2, "comp", "Alice", 0), (3, "comp", None, 1), (4, "other", "Elsewhere", 1)])
-    assert _wrote(con, ("Host H", None), ("Alice", None), ("Elsewhere", None), (None, None)) == [True, False, False, False]
+def test_the_first_window_is_three_days_and_the_next_starts_where_the_finished_one_ended(db, set_time):
+    set_time("2026-03-12T06:00:00")
+    assert store.open_window(db, "comp") == Window("2026-03-09T06:00:00", "2026-03-12T06:00:00")
+    set_time("2026-03-12T07:00:00")
+    first = store.open_window(db, "comp")
+    assert first == Window("2026-03-09T07:00:00", "2026-03-12T07:00:00")
+    assert db.execute("SELECT COUNT(*) FROM catchups").fetchone()[0] == 1
+    assert store.close_window(db, "comp") == first
+    with pytest.raises(ValueError, match="no session is open for comp; run collect first"):
+        store.pending_window(db, "comp")
+    set_time("2026-03-13T06:00:00")
+    later = Window("2026-03-12T07:00:00", "2026-03-13T06:00:00", previous="2026-03-09T07:00:00")
+    assert store.open_window(db, "comp") == later == store.pending_window(db, "comp")
 
 
-def _wrote(con, *authors):
-    return [Hosts(con, "comp").wrote({"author_name": name, "author_username": username}) for name, username in authors]
+def test_closing_one_competitions_session_leaves_anothers_open(db, set_time):
+    set_time("2026-03-12T06:00:00")
+    window = store.open_window(db, "comp")
+    store.open_window(db, "sister")
+    store.close_window(db, "sister")
+    assert store.pending_window(db, "comp") == window
 
 
-def test_a_host_is_known_by_username_and_by_display_name_only_where_no_username_is_given(tmp_path):
-    con = connect(tmp_path / "store.db")
-    con.execute("INSERT INTO topics (id, comp, author_name, author_username, is_sticky, first_seen) "
-                "VALUES (1, 'comp', 'Host H', 'hosth', 1, 't')")
-    assert _wrote(con, ("Host H", "hosth"), ("Renamed", "hosth"), ("Host H", "impostor"), ("Host H", None), ("hosth", None)) == [
-        True, True, False, True, False]
+@pytest.mark.parametrize(
+    "value, number",
+    [("3.4", 3.4), (7, 7), ("", None), (None, None), ("nan", None), (10**400, None), (True, None), ([3.4], None)],
+)
+def test_only_a_finite_number_is_a_number(value, number):
+    assert to_number(value) == number
 
 
-def _open(con, monkeypatch, now, comp="comp"):
-    monkeypatch.setattr(store, "utc_now", lambda: now)
-    return store.open_window(con, comp)
-
-
-def test_the_first_window_is_three_days_and_the_next_starts_where_the_finished_one_ended(tmp_path, monkeypatch):
-    con = connect(tmp_path / "store.db")
-    assert _open(con, monkeypatch, "2026-03-12T06:00:00") == Window("2026-03-09T06:00:00", "2026-03-12T06:00:00")
-    assert _open(con, monkeypatch, "2026-03-12T07:00:00") == Window("2026-03-09T07:00:00", "2026-03-12T07:00:00")
-    assert con.execute("SELECT COUNT(*) FROM catchups").fetchone()[0] == 1
-    assert store.finish(con, "comp") == "2026-03-12T07:00:00"
-    with pytest.raises(ValueError, match="no session is open for comp"):
-        store.finish(con, "comp")
-    later = Window("2026-03-12T07:00:00", "2026-03-13T06:00:00", "2026-03-09T07:00:00")
-    assert _open(con, monkeypatch, "2026-03-13T06:00:00") == later == store.pending_window(con, "comp")
-
-
-def test_finishing_one_competitions_session_leaves_anothers_open(tmp_path, monkeypatch):
-    con = connect(tmp_path / "store.db")
-    window = _open(con, monkeypatch, "2026-03-12T06:00:00")
-    _open(con, monkeypatch, "2026-03-12T06:00:00", comp="sister")
-    store.finish(con, "sister")
-    assert store.pending_window(con, "comp") == window
-
-
-def test_counted_gives_one_thing_no_plural():
+def test_one_thing_has_no_plural():
     assert [counted(n, "place") for n in (0, 1, 1200)] == ["0 places", "1 place", "1,200 places"]
 
 
-def test_escape_keeps_a_name_inside_its_table_cell_and_free_of_links_code_and_html():
-    assert escape("A | B") == "A \\| B"
-    assert escape("[win](http://x) `rm` <img>") == "\\[win\\](http://x) \\`rm\\` \\<img>"
-    assert escape("two\n# lines\\") == "two # lines\\\\"
-
-
-def test_escape_leaves_an_ordinary_name_alone_and_accepts_a_team_id():
-    assert escape("Copper Finch_2") == "Copper Finch_2"
-    assert escape(7) == "7"
+@pytest.mark.parametrize(
+    "text, escaped",
+    [
+        ("Copper Finch_2", "Copper Finch_2"),
+        (7, "7"),
+        ("A | B", "A \\| B"),
+        ("[win](http://x) `rm` <img>", "\\[win\\](http://x) \\`rm\\` \\<img>"),
+        ("two\n# lines\\", "two # lines\\\\"),
+    ],
+)
+def test_a_name_stays_in_its_table_cell_and_makes_no_link_code_or_html(text, escaped):
+    assert escape(text) == escaped

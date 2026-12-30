@@ -1,7 +1,7 @@
 {
   "name": "kintel",
-  "description": "Kintel, a plugin that helps you catch up on a Kaggle competition you have joined.",
-  "owner": { "name": "Connor Tynan" },
+  "description": "The Kintel competition catch-up plugin.",
+  "owner": {"name": "Connor Tynan"},
   "plugins": [
     {
       "name": "kintel",

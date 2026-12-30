@@ -1,155 +1,151 @@
-"""The data folder, the SQLite store, the window of a session, and the small helpers that every other module uses."""
-
+import math
 import os
 import re
 import sqlite3
-from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from importlib.resources import files
 from pathlib import Path
 
 FIRST_WINDOW_DAYS = 3
-SPECIAL = re.compile(r"([\\`|\[\]<])")
+MARKUP = re.compile(r"([\\`|\[\]<])")
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS topics (
+  id INTEGER PRIMARY KEY, comp TEXT NOT NULL, title TEXT, author_name TEXT, author_username TEXT, post_date TEXT,
+  last_comment_date TEXT, comment_count INTEGER, is_sticky INTEGER, first_seen TEXT NOT NULL,
+  new_from TEXT NOT NULL DEFAULT '', thread_fetched_at TEXT, thread_comment_count INTEGER
+);
+CREATE TABLE IF NOT EXISTS messages (
+  id INTEGER PRIMARY KEY, topic_id INTEGER NOT NULL REFERENCES topics(id), parent_id INTEGER, author_name TEXT,
+  author_username TEXT, post_date TEXT, is_deleted INTEGER NOT NULL DEFAULT 0, markdown TEXT,
+  first_seen TEXT NOT NULL, extracted INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS messages_topic ON messages(topic_id);
+CREATE TABLE IF NOT EXISTS claims (
+  id INTEGER PRIMARY KEY, comp TEXT NOT NULL, message_id INTEGER NOT NULL REFERENCES messages(id), technique TEXT,
+  cv REAL, lb REAL, summary TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS notebooks (
+  ref TEXT PRIMARY KEY, title TEXT, author_name TEXT, author_username TEXT, total_votes INTEGER, last_run_time TEXT,
+  source_fetched_at TEXT, source_hash TEXT, code_changed_at TEXT, kernel_id INTEGER, kernel_sources TEXT,
+  dataset_sources TEXT, model_sources TEXT
+);
+CREATE TABLE IF NOT EXISTS notebook_comps (
+  comp TEXT NOT NULL, ref TEXT NOT NULL REFERENCES notebooks(ref), first_seen TEXT NOT NULL, PRIMARY KEY (comp, ref)
+);
+CREATE TABLE IF NOT EXISTS notebook_blocks (
+  ref TEXT NOT NULL REFERENCES notebooks(ref), block_hash TEXT NOT NULL, n_chars INTEGER NOT NULL,
+  PRIMARY KEY (ref, block_hash)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS notebook_score_ranks (
+  comp TEXT NOT NULL, listed_at TEXT NOT NULL, rank INTEGER NOT NULL, ref TEXT NOT NULL, best_score REAL,
+  PRIMARY KEY (comp, listed_at, rank)
+);
+CREATE TABLE IF NOT EXISTS lb_snapshots (
+  comp TEXT NOT NULL, snapshot_at TEXT NOT NULL, team_id INTEGER NOT NULL, team_name TEXT, rank INTEGER, score REAL,
+  submission_count INTEGER, PRIMARY KEY (comp, snapshot_at, team_id)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS team_members (
+  comp TEXT NOT NULL, team_id INTEGER NOT NULL, username TEXT NOT NULL, PRIMARY KEY (comp, team_id, username)
+);
+CREATE TABLE IF NOT EXISTS catchups (
+  id INTEGER PRIMARY KEY, comp TEXT NOT NULL, since TEXT NOT NULL, until TEXT NOT NULL, done_at TEXT
+);
+"""
 
 
-def data_folder(env: Mapping[str, str] = os.environ) -> Path:
-    """KINTEL_HOME if set, else ~/.local/share/kintel. The store and every file that kintel writes go here.
-
-    It is never the code's own folder, because Claude Code replaces a plugin's folder on update.
-    """
-    if env.get("KINTEL_HOME"):
-        return Path(env["KINTEL_HOME"]).expanduser().resolve()
-    return Path.home() / ".local" / "share" / "kintel"
+def data_folder() -> Path:
+    return Path(os.environ.get("KINTEL_HOME") or "~/.local/share/kintel").expanduser().resolve()
 
 
-DATA = data_folder()
-DB_PATH = DATA / "kintel.db"
+def connect() -> sqlite3.Connection:
+    folder = data_folder()
+    folder.mkdir(parents=True, exist_ok=True)
+    db = sqlite3.connect(folder / "kintel.db", timeout=60)
+    db.row_factory = sqlite3.Row
+    db.executescript(SCHEMA)
+    db.execute("PRAGMA foreign_keys = ON")
+    return db
 
 
-def connect(path: Path = DB_PATH) -> sqlite3.Connection:
-    """Open the store and apply the schema, which only creates what is missing."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    con = sqlite3.connect(path, timeout=60)
-    con.row_factory = sqlite3.Row
-    con.executescript(files("kintel").joinpath("schema.sql").read_text(encoding="utf-8"))
-    con.execute("PRAGMA foreign_keys = ON")
-    return con
-
-
-class Hosts:
-    """The competition's hosts, taken to be the authors of its pinned topics.
-
-    A host is known by username. Kaggle gives none with a reply, so there the display name decides. That match can be
-    wrong, because display names are not unique.
-    """
-
-    def __init__(self, con: sqlite3.Connection, comp: str):
-        authors = [tuple(r) for r in con.execute(
-            "SELECT author_username, author_name FROM topics WHERE comp = ? AND is_sticky AND author_name IS NOT NULL", (comp,)
-        )]
-        self.usernames = {username for username, _ in authors if username}
-        self.names = {name for _, name in authors}
-
-    def wrote(self, row: sqlite3.Row) -> bool:
-        """Whether a host is the author of a message or notebook, from its `author_username` and `author_name`."""
-        if row["author_username"]:
-            return row["author_username"] in self.usernames
-        return row["author_name"] in self.names
+def in_window(time: str) -> str:
+    return f"({time} > :since AND {time} <= :until)"
 
 
 @dataclass(frozen=True)
 class Window:
-    """The time a session covers, after `since` and up to `until`, in naive UTC.
-
-    The first window goes by post date. A later one goes by when a post entered the store, so a post made while the
-    last session was collecting is in exactly one window. A quiet thread that becomes active again enters the store
-    with all its old posts, so a later window also leaves out posts from before the thread's `new_from`. That is where
-    the last finished session's window opened when the thread was stored, so a thread that no run could read for a
-    while still brings the posts missed. `previous` is the same time for this window, and notebooks go by it.
-    """
-
     since: str
     until: str
     previous: str | None = None
 
-    @property
-    def params(self) -> dict[str, str | None]:
-        return {"since": self.since, "until": self.until, "previous": self.previous}
-
-    def holds(self, table: str) -> str:
-        """SQL that is true for a row of messages `m` or topics `t` that is new in this window. Both need the topic as `t`."""
+    def new_post(self, table: str) -> str:
         posted = f"COALESCE({table}.post_date, {table}.first_seen)"
         if self.previous is None:
-            return f"({posted} > :since AND {posted} <= :until)"
-        return f"({table}.first_seen > :since AND {table}.first_seen <= :until AND {posted} > t.new_from)"
+            return in_window(posted)
+        return f"({in_window(f'{table}.first_seen')} AND {posted} > t.new_from)"
 
-    def holds_notebook(self) -> str:
-        """The same for notebooks `n` joined to notebook_comps `c`. A new run counts once its code is found to have
-        changed, or while its code is still waiting to be pulled."""
+    def new_notebook(self) -> str:
         ran = "COALESCE(n.last_run_time, c.first_seen)"
         if self.previous is None:
-            return f"({ran} > :since AND {ran} <= :until)"
-        return f"""({ran} > :previous AND (
-            (c.first_seen > :since AND c.first_seen <= :until)
-            OR (n.code_changed_at > :since AND n.code_changed_at <= :until)
-            OR ({ran} > :since AND {ran} <= :until AND {ran} > COALESCE(n.source_fetched_at, ''))))"""
+            return in_window(ran)
+        unread = f"{in_window(ran)} AND {ran} > COALESCE(n.source_fetched_at, '')"
+        return f"({ran} > :previous AND ({in_window('c.first_seen')} OR {in_window('n.code_changed_at')} OR {unread}))"
 
 
-def next_window(con: sqlite3.Connection, comp: str, until: str) -> Window:
-    """From the end of the last finished session, or FIRST_WINDOW_DAYS back when there is none."""
-    last = con.execute(
-        "SELECT since, until FROM catchups WHERE comp = ? AND done_at IS NOT NULL ORDER BY until DESC, id DESC LIMIT 1", (comp,)
+def next_window(db: sqlite3.Connection, comp: str, until: str) -> Window:
+    last = db.execute(
+        "SELECT since, until FROM catchups WHERE comp = ? AND done_at IS NOT NULL ORDER BY until DESC, id DESC LIMIT 1",
+        (comp,),
     ).fetchone()
-    if last is None:
-        return Window(iso(datetime.fromisoformat(until) - timedelta(days=FIRST_WINDOW_DAYS)), until)
-    return Window(last["until"], until, previous=last["since"])
+    if last:
+        return Window(last["until"], until, previous=last["since"])
+    return Window(iso(datetime.fromisoformat(until) - timedelta(days=FIRST_WINDOW_DAYS)), until)
 
 
-def open_window(con: sqlite3.Connection, comp: str) -> Window:
-    """Record the next window as pending, in place of any pending one."""
-    window = next_window(con, comp, utc_now())
-    with con:
-        con.execute("DELETE FROM catchups WHERE comp = ? AND done_at IS NULL", (comp,))
-        con.execute("INSERT INTO catchups (comp, since, until) VALUES (?, ?, ?)", (comp, window.since, window.until))
+def open_window(db: sqlite3.Connection, comp: str) -> Window:
+    window = next_window(db, comp, utc_now())
+    with db:
+        db.execute("DELETE FROM catchups WHERE comp = ? AND done_at IS NULL", (comp,))
+        db.execute("INSERT INTO catchups (comp, since, until) VALUES (?, ?, ?)", (comp, window.since, window.until))
     return window
 
 
-def pending_window(con: sqlite3.Connection, comp: str) -> Window:
-    """The window of the session that is not finished yet."""
-    row = con.execute("SELECT until FROM catchups WHERE comp = ? AND done_at IS NULL", (comp,)).fetchone()
-    if row is None:
+def pending_window(db: sqlite3.Connection, comp: str) -> Window:
+    row = db.execute("SELECT until FROM catchups WHERE comp = ? AND done_at IS NULL", (comp,)).fetchone()
+    if not row:
         raise ValueError(f"no session is open for {comp}; run collect first")
-    return next_window(con, comp, row["until"])
+    return next_window(db, comp, row["until"])
 
 
-def finish(con: sqlite3.Connection, comp: str) -> str:
-    """Mark the pending session as finished, so the next window starts where it ended."""
-    window = pending_window(con, comp)
-    con.execute("UPDATE catchups SET done_at = ? WHERE comp = ? AND done_at IS NULL", (utc_now(), comp))
-    con.commit()
-    return window.until
+def close_window(db: sqlite3.Connection, comp: str) -> Window:
+    window = pending_window(db, comp)
+    with db:
+        db.execute("UPDATE catchups SET done_at = ? WHERE comp = ? AND done_at IS NULL", (utc_now(), comp))
+    return window
 
 
 def utc_now() -> str:
-    """Current UTC time as naive ISO text, matching the SDK's timestamp format."""
     return datetime.now(UTC).replace(tzinfo=None).isoformat(timespec="seconds")
 
 
-def stamp(at: str) -> str:
-    """A naive UTC time for use in a file name, e.g. 20260501T120000Z."""
-    return at.replace("-", "").replace(":", "") + "Z"
+def iso(time: datetime | None) -> str | None:
+    return time.isoformat() if time else None
 
 
-def iso(value) -> str | None:
-    return value.isoformat() if value is not None else None
+def file_time(time: str) -> str:
+    return re.sub("[-:]", "", time) + "Z"
+
+
+def to_number(value: object) -> float | None:
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if math.isfinite(number) and not isinstance(value, bool) else None
 
 
 def counted(n: int, noun: str) -> str:
     return f"{n:,} {noun}{'' if n == 1 else 's'}"
 
 
-def escape(text) -> str:
-    """Text written by a stranger, on one line, with every character escaped that could split a table cell or open a
-    link, code or HTML."""
-    return SPECIAL.sub(r"\\\1", " ".join(str(text).split()))
+def escape(text: object) -> str:
+    return MARKUP.sub(r"\\\1", " ".join(str(text).split()))

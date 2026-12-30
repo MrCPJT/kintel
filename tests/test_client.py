@@ -3,117 +3,144 @@ from types import ModuleType, SimpleNamespace
 
 import pytest
 
-from kintel import client as client_module
-from kintel.client import KaggleClient, sign_in
+from kintel import client as module
+from kintel.client import KaggleClient, sign_in, status_of
 
 
 class Failure(OSError):
     def __init__(self, status):
-        self.status = status
+        self.response = SimpleNamespace(status_code=status)
 
 
 @pytest.fixture
-def client(monkeypatch):
-    monkeypatch.setattr(client_module.time, "sleep", lambda seconds: None)
+def clock(monkeypatch):
+    clock = SimpleNamespace(now=100.0, monotonic=lambda: clock.now)
+    clock.sleep = lambda seconds: setattr(clock, "now", clock.now + seconds)
+    monkeypatch.setattr(module, "time", clock)
+    return clock
+
+
+@pytest.fixture
+def client(clock):
     return KaggleClient(SimpleNamespace())
 
 
-def _failing(statuses):
-    calls = []
-
+def failing(*errors):
     def fetch():
-        calls.append(1)
-        if len(calls) <= len(statuses):
-            raise Failure(statuses[len(calls) - 1])
+        fetch.calls += 1
+        if fetch.calls <= len(errors):
+            raise errors[fetch.calls - 1]
         return "done"
 
-    return fetch, calls
+    fetch.calls = 0
+    return fetch
 
 
-def test_a_call_that_makes_several_requests_is_followed_by_a_gap_for_each(client, monkeypatch):
-    clock, starts = [100.0], []
-    monkeypatch.setattr(client_module, "time", SimpleNamespace(
-        monotonic=lambda: clock[0], sleep=lambda seconds: clock.__setitem__(0, clock[0] + seconds)))
-    client.api.competition_list_topic_messages = lambda comp, topic_id, page_size: starts.append(clock[0]) or SimpleNamespace(messages=[])
-    client.api.forums_topic_show = lambda topic_id, page_size, page_token: starts.append(clock[0]) or ("topic", [], "")
+def test_a_call_that_makes_two_requests_is_followed_by_two_intervals(client, clock):
+    starts = []
+    client.api.competition_list_topic_messages = lambda *_, **__: (
+        starts.append(clock.now) or SimpleNamespace(messages=[])
+    )
+    client.api.forums_topic_show = lambda *_, **__: starts.append(clock.now) or ("topic", [], "")
     for topic_id in (1, 2):
-        client.topic_messages("comp", topic_id)
-        client.topic_show(topic_id)
-    assert starts == [100.0, 102.0, 106.0, 108.0]
+        client.thread("comp", topic_id)
+    assert starts == [100, 102, 106, 108]
 
 
-def test_a_rate_limit_doubles_the_gap_and_a_success_trims_it(client):
-    fetch, calls = _failing([429])
-    assert client._call(fetch) == "done"
-    assert len(calls) == 2 and client.interval == pytest.approx(3.95)
-    client._call(lambda: None)
-    assert client.interval == pytest.approx(3.90)
+def test_a_rate_limit_doubles_the_interval_up_to_a_ceiling_and_a_success_trims_it_down_to_a_floor(client):
+    assert client.call(failing(Failure(429))) == "done"
+    assert client.interval == pytest.approx(3.95)
+    client.call(failing(*[Failure(429)] * 5))
+    assert client.interval == pytest.approx(7.95)
+    for _ in range(200):
+        client.call(failing())
+    assert client.interval == 2
 
 
-def test_the_gap_never_exceeds_the_ceiling_or_falls_below_the_floor(client):
-    fetch, _ = _failing([429] * 5)
-    client._call(fetch)
-    assert client.interval == pytest.approx(client_module.MAX_INTERVAL - client_module.SPEEDUP_STEP)
-    client.interval = client.min_interval
-    client._call(lambda: None)
-    assert client.interval == client.min_interval
-
-
-def test_a_permanent_error_is_raised_at_once_and_a_transient_one_after_the_last_try(client):
-    fetch, calls = _failing([404])
-    with pytest.raises(Failure):
-        client._call(fetch)
-    assert len(calls) == 1
-    fetch, calls = _failing([503] * 10)
-    with pytest.raises(Failure):
-        client._call(fetch)
-    assert len(calls) == client.max_tries
-
-
-@pytest.mark.parametrize("error, tries", [(ValueError("Kernel slug must be at least five characters"), 1),
-                                          (ConnectionError("reset"), 6), (TimeoutError("slow"), 6)])
-def test_without_a_status_only_a_network_failure_is_tried_again(client, error, tries):
-    calls = []
-
-    def fetch():
-        calls.append(1)
-        raise error
-
+@pytest.mark.parametrize(
+    "error, tries, waited",
+    [
+        (Failure(503), 6, 62),
+        (ConnectionError("reset"), 6, 62),
+        (TimeoutError("slow"), 6, 62),
+        (Failure(404), 1, 0),
+        (ValueError("the slug is too short"), 1, 0),
+    ],
+)
+def test_only_a_failure_that_may_pass_is_tried_again(client, clock, error, tries, waited):
+    fetch = failing(*[error] * 10)
     with pytest.raises(type(error)):
-        client._call(fetch)
-    assert len(calls) == tries
+        client.call(fetch)
+    assert (fetch.calls, clock.now - 100) == (tries, waited)
 
 
-def test_a_thread_is_read_whole(client):
-    def messages(comp, topic_id, page_size):
-        assert page_size == -1
-        return SimpleNamespace(messages=["all"])
-
-    pages = {None: (["a", "b"], "next"), "next": (["c"], "")}
-    client.api.competition_list_topic_messages = messages
-    client.api.forums_topic_show = lambda topic_id, page_size, page_token: ("topic", *pages[page_token])
-    assert client.topic_messages("comp", 1) == ["all"]
-    assert client.topic_show(1) == ("topic", ["a", "b", "c"])
+def test_a_status_comes_from_the_response_or_from_the_error():
+    error = OSError()
+    assert (status_of(Failure(503)), status_of(error)) == (503, None)
+    error.status = 429
+    assert status_of(error) == 429
 
 
-def test_topics_are_read_page_by_page_until_an_empty_page(client):
+def test_topics_are_read_until_an_empty_page(client):
     pages = {1: ["a", "b"], 2: ["c"]}
     client.api.competition_list_topics = lambda comp, sort_by, page: SimpleNamespace(topics=pages.get(page))
     assert client.topics("comp") == ["a", "b", "c"]
 
 
-def test_notebooks_by_score_stops_at_the_number_asked_for(client):
-    client.api.kernels_list = lambda competition, page, page_size, sort_by: [f"{sort_by}-{page}-{i}" for i in range(3)]
-    assert client.notebooks_by_score("comp", 4, low_wins=False) == [*(f"scoreDescending-1-{i}" for i in range(3)), "scoreDescending-2-0"]
-    assert client.notebooks_by_score("comp", 1, low_wins=True) == ["scoreAscending-1-0"]
+def test_a_thread_is_read_whole(client):
+    sizes, pages = [], {None: (["a", "b"], "next"), "next": (["c"], "")}
+
+    def messages(comp, topic_id, page_size):
+        sizes.append(page_size)
+        return SimpleNamespace(messages=["all"])
+
+    client.api.competition_list_topic_messages = messages
+    client.api.forums_topic_show = lambda topic_id, page_size, page_token: ("topic", *pages[page_token])
+    assert client.thread("comp", 1) == ("topic", ["all"], ["a", "b", "c"])
+    assert sizes == [-1]
 
 
-def test_recent_notebooks_go_by_run_date_and_end_at_the_limit_or_an_empty_page(client):
-    pages = {1: ["a", "b"], 2: ["c"]}
+def test_a_notebook_listing_ends_at_its_limit_or_at_an_empty_page(client):
+    pages, asked = {1: ["a", "b"], 2: ["c"]}, []
+    client.api.kernels_list = lambda page, sort_by, **_: asked.append((page, sort_by)) or pages.get(page)
+    assert client.notebooks("comp", "dateRun", 2) == ["a", "b"]
+    assert asked == [(1, "dateRun")]
+    assert client.notebooks("comp", "dateRun", 9) == ["a", "b", "c"]
+
+
+def test_a_search_reads_the_pages_asked_for_and_tells_a_score_of_zero_from_none(client):
+    def document(owner, slug, best, linked):
+        kernel = SimpleNamespace(best_public_score=best, has_linked_submission=linked)
+        return SimpleNamespace(owner_user=owner and SimpleNamespace(user_name=owner), slug=slug, kernel_document=kernel)
+
+    pages = {
+        None: ([document("a", "x", 0.3, False), document("a", "y", 0.0, True)], "second"),
+        "second": ([document("a", "z", 0.0, False), document(None, "no-owner", 0.1, True)], "third"),
+        "third": ([document("a", "late", 0.9, True)], ""),
+    }
     asked = []
-    client.api.kernels_list = lambda competition, page, page_size, sort_by: asked.append((page, sort_by)) or pages.get(page)
-    assert client.recent_notebooks("comp", 2) == ["a", "b"] and asked == [(1, "dateRun")]
-    assert client.recent_notebooks("comp", 9) == ["a", "b", "c"]
+
+    def search(query, page_token, **options):
+        asked.append((query, options))
+        documents, token = pages[page_token]
+        return SimpleNamespace(documents=documents, next_page_token=token)
+
+    client.api.search = search
+    assert client.search("q", 2, "votes") == {"a/x": 0.3, "a/y": 0.0, "a/z": None}
+    assert asked == [("q", {"document_types": ["notebook"], "sort_by": "votes", "page_size": 100})] * 2
+    assert client.search("q", 9)["a/late"] == 0.9
+
+
+def test_a_pull_gives_the_one_source_file_and_its_metadata(client, tmp_path):
+    def pull(ref, path, metadata):
+        (tmp_path / "nb.ipynb").write_text("{}")
+        (tmp_path / "kernel-metadata.json").write_text('{"id_no": 7}')
+
+    client.api.KERNEL_METADATA_FILE, client.api.kernels_pull = "kernel-metadata.json", pull
+    assert client.pull("a/nb", tmp_path) == (tmp_path / "nb.ipynb", {"id_no": 7})
+    (tmp_path / "extra.txt").write_text("x")
+    with pytest.raises(ValueError):
+        client.pull("a/nb", tmp_path)
 
 
 def test_a_refused_sign_in_is_one_error_and_prints_nothing(monkeypatch, capsys):
@@ -122,44 +149,9 @@ def test_a_refused_sign_in_is_one_error_and_prints_nothing(monkeypatch, capsys):
             print("a page of help")
             sys.exit(1)
 
-    module = ModuleType("kaggle.api.kaggle_api_extended")
-    module.KaggleApi = Api
-    for name in ("kaggle", "kaggle.api"):
+    for name in ("kaggle", "kaggle.api", "kaggle.api.kaggle_api_extended"):
         monkeypatch.setitem(sys.modules, name, ModuleType(name))
-    monkeypatch.setitem(sys.modules, "kaggle.api.kaggle_api_extended", module)
+    sys.modules["kaggle.api.kaggle_api_extended"].KaggleApi = Api
     with pytest.raises(PermissionError, match="Kaggle sign-in failed"):
         sign_in()
     assert capsys.readouterr().out == ""
-
-
-def test_pull_notebook_returns_the_source_file_and_its_metadata(client, tmp_path):
-    client.api.KERNEL_METADATA_FILE = "kernel-metadata.json"
-
-    def pull(ref, path, metadata):
-        (tmp_path / "nb.ipynb").write_text("{}")
-        (tmp_path / "kernel-metadata.json").write_text('{"id_no": 7}')
-
-    client.api.kernels_pull = pull
-    assert client.pull_notebook("a/nb", tmp_path) == (tmp_path / "nb.ipynb", {"id_no": 7})
-    (tmp_path / "extra.txt").write_text("x")
-    with pytest.raises(RuntimeError, match="expected one source file"):
-        client.pull_notebook("a/nb", tmp_path)
-
-
-def test_search_reads_the_pages_asked_for_and_tells_a_real_zero_from_no_score(client):
-    def document(owner, slug, best, linked):
-        return SimpleNamespace(owner_user=owner and SimpleNamespace(user_name=owner), slug=slug,
-                               kernel_document=SimpleNamespace(best_public_score=best, has_linked_submission=linked))
-
-    pages = {None: ([document("a", "x", 0.3, False), document("a", "y", 0.0, True)], "t"),
-             "t": ([document("a", "z", 0.0, False), document(None, "w", 0.1, True)], "u"), "u": ([document("a", "late", 0.9, True)], "")}
-    asked = []
-
-    def search(query, document_types, sort_by, page_size, page_token):
-        asked.append((query, document_types, sort_by, page_size))
-        return SimpleNamespace(documents=pages[page_token][0], next_page_token=pages[page_token][1])
-
-    client.api.search = search
-    assert client.search_notebooks("q", 2, "votes") == [("a/x", 0.3), ("a/y", 0.0), ("a/z", None)]
-    assert asked == [("q", ["notebook"], "votes", 100)] * 2
-    assert client.search_notebooks("q", 9)[-1] == ("a/late", 0.9)
