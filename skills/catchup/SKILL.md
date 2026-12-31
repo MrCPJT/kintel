@@ -1,7 +1,7 @@
 ---
 name: catchup
-description: Catch up on a Kaggle competition the user has joined. Reads what is new since the last session, extracts claims from new forum messages with Haiku subagents, and writes a short synthesis. Use when the user types /kintel:catchup <competition-slug> or asks what has happened in a competition since they last looked.
-argument-hint: <competition-slug>
+description: Catches the user up on a Kaggle competition they have joined. Reads what is new since the last session, extracts claims from new forum messages with Haiku subagents, and writes a synthesis. Use when the user types /kintel:catchup <slug> or asks what has happened in a competition since they last looked.
+argument-hint: <slug>
 ---
 
 # Catch-up
@@ -33,15 +33,17 @@ This reads what is recent from Kaggle and opens a session for the time since the
 kintel extract-queue <slug>
 ```
 
-This writes the session's unread messages to files of 40 and prints the paths. Run it once. If more than 200 messages wait, ask the user before you go on.
+This writes the session's unread messages to files of 40 and prints the paths, or prints nothing when none wait. If more than 200 wait, ask the user how many to read.
 
-For each file, launch the `kintel:claim-extractor` agent with the batch path and a result path that ends in `.result.json` instead of `.json`. Run up to four at a time. If the agent did not load, tell the user and do not use another one, because this one has only the Read and Write tools. Then store each result.
+For each file, launch the `kintel:claim-extractor` agent with the batch path and a result path that ends in `.result.json` instead of `.json`. Run up to four at a time. If the agent did not load, tell the user and go on without claims. Do not use another agent, because this one has only the Read and Write tools. Then store each result.
 
 ```bash
 kintel claims-add <slug> "<result path>"
 ```
 
 `claims-add` stores nothing from a file with a wrong record, and names the problem. Fix that record yourself against the message. Skim the claims with a CV or LB number, because no check shows whose score it is. Delete the batch and result files once stored.
+
+Then run `extract-queue` once more, because an agent can leave a message out, and one that is still unread when the session closes is never offered again.
 
 ## 3. Write the report
 
@@ -53,13 +55,13 @@ kintel report <slug>
 
 Read the report and tell the user what changes what they should do, starting from the Act list.
 
-- Host rulings come first. Kintel takes the authors of pinned topics for hosts, which can be wrong, so link each ruling and ask the user to open it before they rely on it. A label that starts with `name matches` rests on a display name, which anyone can take.
+- Host rulings come first. Kintel takes the authors of pinned threads for hosts, which can be wrong, so link each ruling and ask the user to open it before they rely on it. A label that starts with `name matches` rests on a display name, which anyone can take.
 - Give an author's leaderboard position as context. It is no proof that a claim is right.
 - Report CV and LB numbers only as their authors stated them, and say when an LB comes without a CV.
 - Set a claimed LB beside the best scores of the top public notebooks. A claim that does not beat them may rest on a public notebook, and so may a score that many teams share. One that beats first place is probably a mistake or from another competition.
-- Point out claims that contradict each other, and techniques that several people report. The report counts each name for a technique apart, so join the ones that mean the same.
+- Point out claims that contradict each other, and techniques that several people report. The report counts each name for a technique apart and leaves out a name with one author, so join the ones that mean the same and look for more in the claims.
 - Name the notebooks worth reading. Shared code is no evidence that someone copied.
-- Link every source. A topic is at `https://www.kaggle.com/competitions/<slug>/discussion/<topic id>` and a notebook at `https://www.kaggle.com/code/<ref>`.
+- Link every source. A thread is at `https://www.kaggle.com/competitions/<slug>/discussion/<topic id>` and a notebook at `https://www.kaggle.com/code/<ref>`.
 - End with the path of the report, so the user can read the rest.
 
 ## 5. Finish

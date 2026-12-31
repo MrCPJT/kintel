@@ -14,8 +14,8 @@ AGENT = (ROOT / "agents/claim-extractor.md").read_text(encoding="utf-8")
 def test_the_manifests_agree_with_the_package():
     plugin, market = (json.loads((ROOT / f".claude-plugin/{n}.json").read_text()) for n in ("plugin", "marketplace"))
     package = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
-    assert (plugin["name"], plugin["version"]) == (package["name"], package["version"])
-    assert [(entry["name"], entry["source"]) for entry in market["plugins"]] == [("kintel", "./")]
+    assert all(plugin[field] == package[field] for field in ("name", "version", "description"))
+    assert market["plugins"] == [{"name": "kintel", "source": "./", "description": plugin["description"]}]
 
 
 def test_the_skill_runs_every_command_as_it_parses():

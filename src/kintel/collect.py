@@ -71,7 +71,7 @@ def run(db: sqlite3.Connection, client: KaggleClient, comp: str) -> None:
     try:
         collect_leaderboard(db, client, comp)
     except Exception as err:
-        log.warning("leaderboard: the download failed, so standings come from an earlier one: %s", err)
+        log.warning("leaderboard: the download failed, so any standings come from an earlier one: %s", err)
     collect_ranks(db, client, comp)
     collect_notebooks(db, client, comp)
     delete_old(db, comp, "lb_snapshots", "snapshot_at")

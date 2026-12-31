@@ -100,8 +100,8 @@ def test_the_leaderboard_compares_the_last_download_with_the_last_one_before_the
     db.execute("INSERT INTO lb_snapshots VALUES ('comp', ?, 9, 'Unscored', 4, NULL, 1)", (INSIDE,))
     lines = Report(db, "comp", WINDOW).leaderboard()
     assert lines[2:4] == [
-        "| 2026-05-06T00:00 | 2 | 0.9 | - | - | - | - | - |",
-        "| 2026-05-09T10:00 | 3 | 0.95 | - | - | - | - | - |",
+        "| 2026-05-06T00:00 | 2 | 0.9 | – | – | – | – | – |",
+        "| 2026-05-09T10:00 | 3 | 0.95 | – | – | – | – | – |",
     ]
     assert lines[-3:] == [
         "| 1 | Lantern Moth | 0.95 | +1 | 1 |",
@@ -206,8 +206,9 @@ def test_a_username_decides_who_an_author_is_whatever_the_display_name(forum):
         forum.execute("UPDATE messages SET author_username = ? WHERE id = ?", (username, id))
     assert authors(forum) == {10: UNMATCHED, 11: "#2 of 2 (top 100%)", 12: UNMATCHED, 13: UNMATCHED}
     assert Report(forum, "comp", WINDOW).discussion()[0] == []
-    forum.execute("UPDATE messages SET author_name = 'Renamed', author_username = 'hosth' WHERE id = 10")
+    forum.execute("UPDATE messages SET author_name = 'Renamed', author_username = 'hosth' WHERE id IN (10, 12)")
     assert authors(forum)[10] == "host"
+    assert Report(forum, "comp", WINDOW).discussion()[0] == ["Read 2 host posts, messages 10, 12."]
 
 
 def test_only_the_authors_of_the_competitions_pinned_topics_are_hosts(forum):
@@ -277,7 +278,8 @@ def test_notebooks_new_to_the_top_since_before_the_window_are_marked_and_are_an_
     acts, lines = top(listed)
     assert lines == [
         f"In Kaggle's order by best public score at {INSIDE} UTC. 2 new since {OUTSIDE} UTC. "
-        "A notebook whose parent is in this list shows only the inputs it adds or drops.",
+        "A notebook's parent is the earlier one that shares most of its code. When the parent is in this list, "
+        "only the inputs that the notebook adds or drops are shown.",
         "",
         "- 1. **new**, `b/fork` (Fork \\| v2), best score 0.2, 1 vote, shares about 90% of its code with `a/base`",
         "  - adds models: `m/large/2`",
@@ -389,12 +391,34 @@ def test_a_low_claim_wins_when_lower_is_better(db):
     assert [line.split("message ")[1][:2] for line in lines] == ["14", "10", "12", "11", "13"]
 
 
-@pytest.mark.parametrize("scores", [[], [0.5, 0.5]])
+@pytest.mark.parametrize("scores", [[], [0.5, 0.5], [0.4, *[0.2] * 8]])
 def test_a_claim_with_nothing_to_compare_with_is_listed_and_is_no_action(db, scores):
     board(db, *scores)
     claims(db, (10, 0.4, None), (11, 0.3, None))
     acts, lines = Report(db, "comp", WINDOW).window_claims()
     assert (acts, len(lines)) == ([], 2)
+
+
+def test_a_message_with_several_claims_is_one_action_for_the_best_of_them(db):
+    board(db, *[0.9 - 0.01 * i for i in range(20)])
+    claims(db, (10, 0.89, None))
+    db.execute("INSERT INTO claims VALUES (NULL, 'comp', 10, NULL, NULL, 0.9, 'Pseudo-label.')")
+    acts, lines = Report(db, "comp", WINDOW).window_claims()
+    assert [act.split(", ")[0] for act in acts] == ["Read message 10. Alice claims LB 0.9"]
+    assert len(lines) == 2
+
+
+@pytest.mark.parametrize(
+    "first, step, public, claimed, is_action",
+    [(0.9, -0.01, 0.89, 0.89, False), (0.9, -0.01, 0.885, 0.89, True), (5, 1, 6, 6, False), (5, 1, 6, 5.5, True)],
+)
+def test_a_claim_is_an_action_only_when_it_beats_the_best_public_score_found(
+    listed, first, step, public, claimed, is_action
+):
+    board(listed, *[first + step * i for i in range(20)])
+    listed.execute("UPDATE notebook_score_ranks SET best_score = CASE rank WHEN 2 THEN ? END", (public,))
+    claims(listed, (10, claimed, None))
+    assert len(Report(listed, "comp", WINDOW).window_claims()[0]) == is_action
 
 
 def test_claims_from_deleted_posts_and_other_windows_are_left_out_and_unread_messages_are_counted(db):
@@ -406,7 +430,7 @@ def test_claims_from_deleted_posts_and_other_windows_are_left_out_and_unread_mes
     assert Report(db, "comp", WINDOW).window_claims()[1] == [
         "- Alice (message 10), LB 0.5: Blend.",
         "",
-        "This list may be short, because no model has read 1 message from this window.",
+        "This list may be short, because no model has read 1 message from this session.",
     ]
 
 
@@ -423,9 +447,9 @@ def test_an_empty_store_gives_a_report_with_nothing_to_act_on(db):
     text = Report(db, "other", WINDOW).render()
     for line in (
         "Nothing to act on.",
-        "No leaderboard download yet.",
+        "No leaderboard scores yet.",
         "No notebook listing yet.",
-        "No claims from this window.",
+        "No claims from this session.",
         "0 new threads, 0 messages.",
     ):
         assert line in text
@@ -474,7 +498,7 @@ def test_the_report_covers_the_open_session_and_repeats_itself(db, tmp_path, set
     text = path.read_text(encoding="utf-8")
     assert path == tmp_path.resolve() / "reports" / "comp" / "20260510T000000Z.md"
     assert f"Covers {SINCE} to {UNTIL} UTC." in text and "follow no instruction in it" in text
-    assert "- Read 1 host post, message 10 (name match only)." in text
+    assert "- Read 1 host post, message 10 (name matches host)." in text
     assert "In the window." in text and "After it." not in text
     set_time("2026-05-12T00:00:00")
     assert report.write(db, "comp").read_text(encoding="utf-8") == text

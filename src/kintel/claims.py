@@ -100,12 +100,12 @@ def add(db: sqlite3.Connection, comp: str, path: Path) -> tuple[int, int]:
         name, claims = f"message {message['id']}", result.get("claims")
         if message["id"] in checked:
             raise ValueError(f"{name} is in the file twice")
-        if claims is not None and not is_list_of_objects(claims):
+        if not is_list_of_objects(claims):
             raise ValueError(f"{name}: claims is not a list of objects")
-        for claim in claims or []:
+        for claim in claims:
             if problem := claim_problem(claim, message["markdown"] or ""):
                 raise ValueError(f"{name}: {problem}")
-        checked[message["id"]] = claims or []
+        checked[message["id"]] = claims
     with db:
         for message_id, claims in checked.items():
             db.execute("DELETE FROM claims WHERE message_id = ?", (message_id,))

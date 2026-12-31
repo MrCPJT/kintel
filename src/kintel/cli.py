@@ -57,7 +57,7 @@ def parser() -> argparse.ArgumentParser:
         return sub
 
     command("collect", cmd_collect, "read what is recent from Kaggle, and open a session")
-    command("extract-queue", cmd_extract_queue, "write the messages that no model has read to JSON files")
+    command("extract-queue", cmd_extract_queue, "write the session's unread messages to JSON files")
     add = command("claims-add", cmd_claims_add, "check the claims in a JSON file, and store them")
     add.add_argument("path", type=Path)
     command("report", cmd_report, "write the session's report")

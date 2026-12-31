@@ -81,7 +81,7 @@ def test_batches_split_the_queue_into_numbered_files(tmp_path, monkeypatch, set_
     ],
 )
 def test_a_quote_may_differ_in_case_spacing_and_markdown_and_other_fields_are_ignored(add, fields):
-    assert add({"message_id": "10", "claims": [claim(**fields)]}, {"message_id": 11, "claims": None}) == (2, 1)
+    assert add({"message_id": "10", "claims": [claim(**fields)]}, {"message_id": 11, "claims": []}) == (2, 1)
 
 
 @pytest.mark.parametrize(
@@ -105,7 +105,7 @@ def test_a_quote_may_differ_in_case_spacing_and_markdown_and_other_fields_are_ig
 )
 def test_a_bad_claim_is_named_and_nothing_in_its_file_is_stored(db, add, fields, problem):
     with pytest.raises(ValueError) as caught:
-        add({"message_id": 11}, {"message_id": 10, "claims": [claim(**fields)]})
+        add({"message_id": 11, "claims": []}, {"message_id": 10, "claims": [claim(**fields)]})
     assert str(caught.value).startswith(f"message 10: {problem}")
     assert queued(db) == [11, 10]
 
@@ -114,6 +114,7 @@ def test_a_bad_claim_is_named_and_nothing_in_its_file_is_stored(db, add, fields,
     "result, error",
     [
         ({"message_id": 10, "claims": "none"}, "message 10: claims is not a list of objects"),
+        ({"message_id": 10, "claim": [claim()]}, "message 10: claims is not a list of objects"),
         ({"message_id": 10, "claims": claim()}, "message 10: claims is not a list of objects"),
         ({"message_id": 10, "claims": ["GroupKFold"]}, "message 10: claims is not a list of objects"),
         ({"message_id": "11"}, "message 11 is in the file twice"),
@@ -126,7 +127,7 @@ def test_a_bad_claim_is_named_and_nothing_in_its_file_is_stored(db, add, fields,
 )
 def test_a_result_of_the_wrong_shape_is_named_and_nothing_in_its_file_is_stored(db, add, result, error):
     with pytest.raises(ValueError) as caught:
-        add({"message_id": 11}, result)
+        add({"message_id": 11, "claims": []}, result)
     assert str(caught.value) == error
     assert queued(db) == [11, 10]
 

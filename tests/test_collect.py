@@ -347,7 +347,7 @@ def test_a_run_ranks_notebooks_the_way_its_own_leaderboard_download_runs(db, cap
     collect.run(db, kaggle, "comp")
     assert kaggle.sorts == [sort_by, "dateRun"]
     assert ("whether high or low scores win in comp; assuming high" in caplog.text) is unknown
-    failed = "leaderboard: the download failed, so standings come from an earlier one: 404"
+    failed = "leaderboard: the download failed, so any standings come from an earlier one: 404"
     assert (failed in caplog.text) is not scores
 
 
