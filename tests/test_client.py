@@ -1,15 +1,24 @@
+import contextlib
+import re
+import subprocess
 import sys
+import traceback
+from datetime import UTC, datetime, timedelta
+from email.utils import format_datetime
+from pathlib import Path
 from types import ModuleType, SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
+import requests
 
 from kintel import client as module
 from kintel.client import KaggleClient, sign_in, status_of
 
 
 class Failure(OSError):
-    def __init__(self, status):
-        self.response = SimpleNamespace(status_code=status)
+    def __init__(self, status, **headers):
+        self.response = SimpleNamespace(status_code=status, headers=headers)
 
 
 @pytest.fixture
@@ -34,6 +43,13 @@ def failing(*errors):
 
     fetch.calls = 0
     return fetch
+
+
+def test_the_kaggle_package_loads_and_has_every_call_that_kintel_makes(tmp_path):
+    calls = set(re.findall(r"self\.api\.(\w+)", Path(module.__file__).read_text()))
+    script = f"from kaggle import api; print([call for call in {calls} if not hasattr(api, call)])"
+    done = subprocess.run([sys.executable, "-c", script], env={"HOME": str(tmp_path)}, capture_output=True, text=True)
+    assert done.stdout.endswith("[]\n"), done.stderr
 
 
 def test_a_call_that_makes_two_requests_is_followed_by_two_intervals(client, clock):
@@ -65,6 +81,7 @@ def test_a_rate_limit_doubles_the_interval_up_to_a_ceiling_and_a_success_trims_i
         (TimeoutError("slow"), 6, 62),
         (Failure(404), 1, 0),
         (ValueError("the slug is too short"), 1, 0),
+        (PermissionError(13, "denied", "nb.ipynb"), 1, 0),
     ],
 )
 def test_only_a_failure_that_may_pass_is_tried_again(client, clock, error, tries, waited):
@@ -72,6 +89,54 @@ def test_only_a_failure_that_may_pass_is_tried_again(client, clock, error, tries
     with pytest.raises(type(error)):
         client.call(fetch)
     assert (fetch.calls, clock.now - 100) == (tries, waited)
+
+
+def test_after_a_call_fails_for_good_the_next_ones_are_tried_less_until_one_succeeds(client):
+    tries = []
+    for errors in (10, 10, 0, 10):
+        fetch = failing(*[Failure(503)] * errors)
+        with contextlib.suppress(Failure):
+            client.call(fetch)
+        tries.append(fetch.calls)
+    assert tries == [6, 2, 1, 6]
+
+
+def test_two_calls_in_a_row_without_an_answer_end_the_run_only_if_kaggle_is_silent(client):
+    client.api.kernels_list = Mock()
+    fetch = failing(*[TimeoutError("slow")] * 20)
+    for calls in (6, 8, 10):
+        with pytest.raises(TimeoutError):
+            client.call(fetch)
+        assert fetch.calls == calls
+    assert client.api.kernels_list.call_count == 2
+    client.api.kernels_list.side_effect = ConnectionError("secret")
+    with pytest.raises(
+        SystemExit, match=r"^kintel: Kaggle cannot be reached \(ConnectionError\), so run this again later$"
+    ):
+        client.call(fetch)
+
+
+def test_a_pause_that_kaggle_asks_for_is_kept(client, clock):
+    date = format_datetime(datetime.now(UTC) + timedelta(seconds=60), usegmt=True)
+    errors = (Failure(503, **{"Retry-After": asked}) for asked in ("90", date))
+    assert client.call(failing(*errors)) == "done"
+    assert clock.now - 100 == pytest.approx(150, abs=2)
+
+
+@pytest.mark.parametrize(
+    "error, tries, pause",
+    [
+        (Failure(429, **{"Retry-After": "86400"}), 1, "1,440 minutes"),
+        (Failure(503, **{"Retry-After": "121"}), 1, "3 minutes"),
+        (Failure(429, **{"Retry-After": "Fri, 01 Jan 2027"}), 6, "2 minutes"),
+        (Failure(429), 6, "2 minutes"),
+    ],
+)
+def test_a_long_pause_or_a_lasting_refusal_ends_the_run(client, error, tries, pause):
+    fetch = failing(*[error] * 10)
+    with pytest.raises(SystemExit, match=f"^kintel: Kaggle asks for a pause, so run this again in {pause}$"):
+        client.call(fetch)
+    assert fetch.calls == tries
 
 
 def test_a_status_comes_from_the_response_or_from_the_error():
@@ -84,7 +149,7 @@ def test_a_status_comes_from_the_response_or_from_the_error():
 def test_topics_are_read_until_an_empty_page(client):
     pages = {1: ["a", "b"], 2: ["c"]}
     client.api.competition_list_topics = lambda comp, sort_by, page: SimpleNamespace(topics=pages.get(page))
-    assert client.topics("comp") == ["a", "b", "c"]
+    assert list(client.topics("comp")) == ["a", "b", "c"]
 
 
 def test_a_thread_is_read_whole(client):
@@ -143,15 +208,53 @@ def test_a_pull_gives_the_one_source_file_and_its_metadata(client, tmp_path):
         client.pull("a/nb", tmp_path)
 
 
-def test_a_refused_sign_in_is_one_error_and_prints_nothing(monkeypatch, capsys):
-    class Api:
-        def authenticate(self):
-            print("a page of help")
-            sys.exit(1)
+@pytest.fixture
+def api(monkeypatch):
+    monkeypatch.setattr(requests.Session, "send", lambda self, request, **options: options)
+    monkeypatch.setitem(sys.modules, "kaggle", ModuleType("kaggle"))
+    sys.modules["kaggle"].api = SimpleNamespace(
+        args=["--verbose"], config_values={"token": "secret"}, _authenticated=False
+    )
+    return sys.modules["kaggle"].api
 
-    for name in ("kaggle", "kaggle.api", "kaggle.api.kaggle_api_extended"):
-        monkeypatch.setitem(sys.modules, name, ModuleType(name))
-    sys.modules["kaggle.api.kaggle_api_extended"].KaggleApi = Api
-    with pytest.raises(PermissionError, match="Kaggle sign-in failed"):
+
+@pytest.mark.parametrize(
+    "error, outcome, message",
+    [
+        (SystemExit(1), PermissionError, r"^Kaggle sign-in failed; .*api$"),
+        (
+            PermissionError(13, "denied", "access_token"),
+            PermissionError,
+            r"^Kaggle sign-in failed; .* \(PermissionError\)$",
+        ),
+        (Failure(401), PermissionError, r"^Kaggle sign-in failed; .*api \(Failure\)$"),
+        (
+            ValueError("invalid header: Bearer secret"),
+            PermissionError,
+            r"^Kaggle sign-in failed; .*api \(ValueError\)$",
+        ),
+        (Failure(503), SystemExit, r"^kintel: Kaggle cannot be reached \(Failure\)"),
+        (ConnectionError("secret"), SystemExit, r"^kintel: Kaggle cannot be reached \(ConnectionError\)"),
+    ],
+)
+def test_a_failed_sign_in_is_one_line_that_tells_a_refusal_from_an_outage(api, capsys, error, outcome, message):
+    def authenticate():
+        print("a page of help")
+        raise error
+
+    api.authenticate = authenticate
+    with pytest.raises(outcome, match=message) as caught:
         sign_in()
-    assert capsys.readouterr().out == ""
+    assert capsys.readouterr().out == "" and "secret" not in "".join(traceback.format_exception(caught.value))
+
+
+def test_a_token_that_cannot_go_in_a_header_is_refused_before_it_is_used(api):
+    api._authenticated, api.config_values = True, {"token": "secret\n"}
+    with pytest.raises(PermissionError, match=r"\(ValueError\)$"):
+        sign_in()
+
+
+def test_a_sign_in_is_made_once_and_every_request_has_a_time_limit_and_prints_nothing(api):
+    api._authenticated = True
+    assert sign_in().api is api and (api.args, api.already_printed_version_warning) == ([], True)
+    assert requests.Session().send(None, stream=True) == {"timeout": 60, "stream": True}

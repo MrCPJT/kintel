@@ -6,7 +6,7 @@ readme = "README.md"
 license = "MIT"
 authors = [{name = "Connor Tynan"}]
 requires-python = ">=3.12"
-dependencies = ["kaggle>=2.2.3"]
+dependencies = ["kaggle>=2.2.6"]
 
 [project.scripts]
 kintel = "kintel.cli:main"

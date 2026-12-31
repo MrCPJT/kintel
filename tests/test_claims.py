@@ -76,6 +76,7 @@ def test_batches_split_the_queue_into_numbered_files(tmp_path, monkeypatch, set_
     "fields",
     [
         {"quote": "groupkfold  by harbour: CV 3.1, LB 3.4 in my notebook"},
+        {"quote": "LB 3.4 in [my notebook]"},
         {"technique": None, "cv": None, "lb": None},
         {"kind": "vibes", "effect": ["+0.02 LB"]},
     ],
@@ -101,6 +102,7 @@ def test_a_quote_may_differ_in_case_spacing_and_markdown_and_other_fields_are_ig
         ({"technique": ["GroupKFold"]}, "technique is not text"),
         ({"summary": {"text": "Groups"}}, "summary is not text"),
         ({"quote": 3.1}, "quote is not text: 3.1"),
+        ({"summary": "a" * 501}, "summary is over the limit of 500 characters"),
     ],
 )
 def test_a_bad_claim_is_named_and_nothing_in_its_file_is_stored(db, add, fields, problem):
@@ -119,6 +121,7 @@ def test_a_bad_claim_is_named_and_nothing_in_its_file_is_stored(db, add, fields,
         ({"message_id": 10, "claims": ["GroupKFold"]}, "message 10: claims is not a list of objects"),
         ({"message_id": "11"}, "message 11 is in the file twice"),
         ({"message_id": [10]}, "message [10] is not in comp"),
+        ({"message_id": "x\n\x1b"}, "message 'x\\n\\x1b' is not in comp"),
         ({"message_id": True}, "message True is not in comp"),
         ({"message_id": 10**30}, f"message {10**30} is not in comp"),
         ({"claims": []}, "message None is not in comp"),

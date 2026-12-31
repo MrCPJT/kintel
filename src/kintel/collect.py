@@ -32,6 +32,9 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET title = excluded.title, last_comment_date = excluded.last_comment_date,
   comment_count = excluded.comment_count, is_sticky = excluded.is_sticky
 """
+UNREAD_TOPICS = """
+SELECT id, COALESCE(last_comment_date, post_date, '') FROM topics WHERE comp = ? AND thread_fetched_at IS NULL
+"""
 CHANGED_TOPICS = """
 SELECT id FROM topics WHERE comp = ?
   AND (thread_fetched_at IS NULL OR comment_count IS NOT thread_comment_count OR last_comment_date > thread_fetched_at)
@@ -86,24 +89,28 @@ def progress(name: str, items: list) -> Iterator:
 
 
 def collect_topics(db: sqlite3.Connection, client: KaggleClient, comp: str) -> set[int]:
-    now, listing = utc_now(), client.topics(comp)
+    now = utc_now()
     window = next_window(db, comp, now)
     since = window.previous or window.since
-    read = dict(db.execute("SELECT id, thread_fetched_at IS NOT NULL FROM topics WHERE comp = ?", (comp,)).fetchall())
-    due = set()
+    unread = dict(db.execute(UNREAD_TOPICS, (comp,)).fetchall())
+    oldest_day = min([since, *unread.values()])[:10]
+    due = {}
+    for topic in client.topics(comp):
+        active = iso(topic.last_comment_post_date) or iso(topic.post_date) or now
+        if not topic.is_sticky and active < oldest_day:
+            break
+        if topic.is_sticky or topic.id in unread or active > since:
+            due[topic.id] = topic
     with db:
-        for topic in listing:
+        db.execute("UPDATE topics SET is_sticky = 0 WHERE comp = ?", (comp,))
+        for topic in due.values():
             posted, active = iso(topic.post_date), iso(topic.last_comment_post_date)
-            if topic.is_sticky or not read.get(topic.id, True) or (active or posted or now) > since:
-                due.add(topic.id)
-            if topic.id in due or topic.id in read:
-                author, count, sticky = topic.author_name or None, topic.comment_count, bool(topic.is_sticky)
-                row = (topic.id, comp, topic.title, author, posted, active, count, sticky, now, since)
-                db.execute(SAVE_TOPIC, row)
-        for gone in read.keys() - {topic.id for topic in listing}:
-            db.execute("UPDATE topics SET thread_fetched_at = COALESCE(thread_fetched_at, ?) WHERE id = ?", (now, gone))
-    log.info("topics: %d listed, %d of them pinned, unread or active since %s", len(listing), len(due), since)
-    return due
+            author, count, sticky = topic.author_name or None, topic.comment_count, bool(topic.is_sticky)
+            db.execute(SAVE_TOPIC, (topic.id, comp, topic.title, author, posted, active, count, sticky, now, since))
+        for gone in unread.keys() - due.keys():
+            db.execute("UPDATE topics SET thread_fetched_at = ? WHERE id = ?", (now, gone))
+    log.info("topics: %d pinned, unread or active since %s", len(due), since)
+    return set(due)
 
 
 def collect_threads(db: sqlite3.Connection, client: KaggleClient, comp: str, due: set[int]) -> None:
@@ -114,15 +121,14 @@ def collect_threads(db: sqlite3.Connection, client: KaggleClient, comp: str, due
         now = utc_now()
         try:
             topic, messages, comments = client.thread(comp, topic_id)
+            with db:
+                db.executemany(SAVE_MESSAGE, [(*row, now) for row in thread_rows(topic, messages, comments)])
+                db.execute(THREAD_READ, (now, topic.author_name or None, username(topic.author_url), topic_id))
         except Exception as err:
             log.warning("thread %s failed: %s", topic_id, err)
             failed += 1
             with db:
                 db.execute("UPDATE topics SET thread_fetched_at = NULL WHERE id = ?", (topic_id,))
-            continue
-        with db:
-            db.executemany(SAVE_MESSAGE, [(*row, now) for row in thread_rows(topic, messages, comments)])
-            db.execute(THREAD_READ, (now, topic.author_name or None, username(topic.author_url), topic_id))
     if failed:
         log.warning("threads: %d of %d could not be read; run the command again to retry them", failed, len(stale))
 
@@ -191,11 +197,7 @@ def collect_ranks(db: sqlite3.Connection, client: KaggleClient, comp: str) -> No
         log.warning("ranks: no leaderboard download shows whether high or low scores win in %s; assuming high", comp)
     listing = client.notebooks(comp, "scoreAscending" if high_wins is False else "scoreDescending", RANKS_LISTED)
     store_listing(db, comp, listing)
-    best = {}
-    try:
-        best = scores.find(client, comp, {book.ref: book.title for book in listing}, TOP_ROWS)
-    except Exception as err:
-        log.warning("scores: the search failed, so the ranks have no scores: %s", err)
+    best = scores.find(client, comp, {book.ref: book.title for book in listing}, TOP_ROWS)
     rows = [(comp, now, rank, book.ref, best.get(book.ref)) for rank, book in enumerate(listing, 1)]
     with db:
         db.executemany("INSERT OR REPLACE INTO notebook_score_ranks VALUES (?, ?, ?, ?, ?)", rows)
@@ -223,9 +225,13 @@ def pull(db: sqlite3.Connection, client: KaggleClient, ref: str) -> None:
     now = utc_now()
     with tempfile.TemporaryDirectory() as folder:
         path, metadata = client.pull(ref, Path(folder))
-        version, blocks = decompose(path)
+        try:
+            version, blocks = decompose(path)
+        except Exception as err:
+            log.warning("the code of %s is unreadable, so it counts as empty: %s", ref, err)
+            version, blocks = "", {}
     kinds = ("kernel_sources", "dataset_sources", "model_sources")
-    inputs = [json.dumps([source for source in metadata.get(kind) or [] if source]) for kind in kinds]
+    inputs = [json.dumps([s for s in metadata.get(kind) or [] if s], ensure_ascii=False) for kind in kinds]
     with db:
         if db.execute("SELECT source_hash FROM notebooks WHERE ref = ?", (ref,)).fetchone()[0] != version:
             db.execute("UPDATE notebooks SET source_hash = ?, code_changed_at = ? WHERE ref = ?", (version, now, ref))

@@ -24,7 +24,7 @@ def split_blocks(source: str) -> list[str]:
 
 
 def sha1(text: str) -> str:
-    return hashlib.sha1(text.encode()).hexdigest()
+    return hashlib.sha1(text.encode(errors="replace")).hexdigest()
 
 
 def decompose(path: Path) -> tuple[str, dict[str, int]]:

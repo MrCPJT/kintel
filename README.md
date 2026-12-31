@@ -27,13 +27,13 @@ Claude gives you a summary with links. It is written from a report that you can 
 ```markdown
 ## Act
 
-- Read 1 host post, message 4021.
+- Read 1 host post, message 4021 (topic 388).
 - Read `nadia/forest-blend`. The best public notebook score went from 0.912 to 0.918.
 - Read 2 notebooks new to the top 25, `nadia/forest-blend` (rank 1), `tomasz/lightgbm-folds` (rank 14).
-- Read message 4035. Priya claims LB 0.921, which would place in the top 10% of 1,204 teams.
+- Read message 4035 (topic 391). Its author claims LB 0.921, which would place in the top 10% of 1,204 teams.
 ```
 
-The two notebook lines compare with your last session, so a first report has neither. A claimed score is listed only if it also beats the best public notebook, because many posts quote a public notebook's own score. Below the list come the leaderboard, the top 25 notebooks with their inputs, the other notebooks that are new or changed, the claims people made, the techniques that several people report, and the new posts in full. With 1,000 teams or more, the leaderboard shows where the medal cut-offs would fall. The report also says how much of its code each notebook shares with an earlier one, so you can skip the near copies.
+The two notebook lines compare with your last session, so a first report has neither. A claimed score is listed only if it also beats the best public score that Kintel found, because many posts quote a public notebook's own score. Below the list come the leaderboard, the top 25 notebooks with their inputs, the other notebooks that are new or changed, the claims people made, the techniques that several people report, and the new posts in full. With 1,000 teams or more, the leaderboard shows where the medal cut-offs would fall. The report also says how much of its code each notebook shares with an earlier one, so you can skip the near copies.
 
 ## How it works
 
@@ -65,20 +65,21 @@ claude --plugin-dir path/to/kintel
 
 ## Good to know
 
-- Kintel has been run on one live competition, on macOS. Linux has had only the unit tests, and Windows is untested. A first session cost about $1 at API prices with Opus as the main model, and a quiet one about $0.30.
+- Kintel has been run in full on one live competition, and its Python steps on four others, all on macOS. Linux has had only the unit tests, and Windows is untested. A first session cost between $1 and $1.40 at API prices with Opus as the main model, and a quiet one about $0.30.
 - A claim is a model's one-line summary of what someone said. Kintel checks that its quote and any score are in the message. It cannot tell whose score it is, or whether the claim is true.
 - The Act rules are simple cut-offs. Neither they nor the claim extraction has been measured against a person's reading yet.
 - The model may name one technique in several ways, so the list of techniques can miss one or count too few of its authors.
 - Kintel takes the authors of pinned threads for hosts, which can be wrong, so open a host's post on Kaggle before you rely on it.
 - Kaggle gives only a display name with a reply (seen in December 2026), and anyone can take a name. Where a host label or leaderboard position rests on a name alone, the report says `name matches`.
-- A notebook's score is its best over an unknown number of tries. The report marks any score it could not find.
-- Any Kaggle user can write a post aimed at the model that reads it. The extraction agent has only the Read and Write tools, but Claude itself reads the report with whatever tools you gave it, so keep permission prompts on.
+- Kintel reads a thread again only after a new comment, so it can miss an edit to an older post, even a host's.
+- A notebook's score is its best over an unknown number of tries, and Kaggle does not say which competition it comes from. The report marks a score that beats first place, and one it could not find.
+- Any Kaggle user can write a post aimed at the model that reads it. The extraction agent has only the Read and Write tools, but Claude itself reads the report with whatever tools you gave it. Keep permission prompts on, and refuse a write outside Kintel's folder.
 
 ## Terms and data
 
 - Kintel is not affiliated with Kaggle or endorsed by it. It uses only the official `kaggle` package and your own API token.
 - Kaggle's [terms](https://www.kaggle.com/terms) allow personal, non-commercial use of its content. They bar scraping, and storing a significant portion of the content. Kintel does not check that you stay within them, so read the terms and the competition's rules yourself.
 - The store is in `~/.local/share/kintel`, or in `KINTEL_HOME` if you set it. It holds other people's posts, names and scores, so do not republish it, and delete the folder when you are done.
-- A session sends forum messages, names and leaderboard positions to Claude.
+- A session sends to Claude what the report holds, which is forum posts, names, leaderboard positions, and the titles, inputs and scores of notebooks. Claude Code keeps its own record of each session, so deleting the store does not delete that.
 
 Released under the [MIT licence](LICENSE).

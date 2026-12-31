@@ -9,11 +9,11 @@ from pathlib import Path
 from kintel.store import Window, file_time, to_number, utc_now
 
 BATCH_SIZE = 40
-MAX_QUOTE_WORDS = 20
+MAX_QUOTE_WORDS, MAX_FIELD_CHARS = 20, 500
 PARENT_CHARS = 400
 NUMBER = re.compile(r"(\d*\.?\d+(?:e[+-]?\d+)?)(\s*(?:%|percent))?", re.IGNORECASE)
-LINK = re.compile(r"!?\[([^\]]*)\]\([^)]*\)")
-MARKS = re.compile(r"[*_`~\\]|^\s*[>#]+", re.MULTILINE)
+LINK = re.compile(r"!?\[([^\[\]]*)\]\([^()]*\)")
+MARKS = re.compile(r"[*_`~\\\[\]]|^[^\S\n]*[>#]+", re.MULTILINE)
 PUNCTUATION = str.maketrans("‘’“”–—−", "''\"\"---")
 
 
@@ -61,6 +61,8 @@ def claim_problem(claim: dict, text: str) -> str:
     for field in ("technique", "summary", "quote"):
         if not isinstance(claim.get(field), str | None):
             return f"{field} is not text: {claim[field]!r}"
+        if len(claim.get(field) or "") > MAX_FIELD_CHARS:
+            return f"{field} is over the limit of {MAX_FIELD_CHARS} characters"
     quote = claim.get("quote") or ""
     if not (claim.get("summary") or "").strip():
         return "claim without a summary"
@@ -96,7 +98,7 @@ def add(db: sqlite3.Connection, comp: str, path: Path) -> tuple[int, int]:
             (str(result.get("message_id")), comp),
         ).fetchone()
         if not message:
-            raise ValueError(f"message {result.get('message_id')} is not in {comp}")
+            raise ValueError(f"message {result.get('message_id')!r} is not in {comp}")
         name, claims = f"message {message['id']}", result.get("claims")
         if message["id"] in checked:
             raise ValueError(f"{name} is in the file twice")

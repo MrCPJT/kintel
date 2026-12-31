@@ -29,6 +29,8 @@ def cmd_extract_queue(db: sqlite3.Connection, args: argparse.Namespace) -> None:
 
 def cmd_claims_add(db: sqlite3.Connection, args: argparse.Namespace) -> None:
     n_messages, n_claims = claims.add(db, args.comp, args.path)
+    args.path.unlink()
+    args.path.with_name(args.path.name.replace(".result.json", ".json")).unlink(missing_ok=True)
     print(f"{counted(n_claims, 'claim')} from {counted(n_messages, 'message')} stored")
 
 
@@ -58,7 +60,9 @@ def parser() -> argparse.ArgumentParser:
 
     command("collect", cmd_collect, "read what is recent from Kaggle, and open a session")
     command("extract-queue", cmd_extract_queue, "write the session's unread messages to JSON files")
-    add = command("claims-add", cmd_claims_add, "check the claims in a JSON file, and store them")
+    add = command(
+        "claims-add", cmd_claims_add, "store the claims in a JSON file if they all pass, and delete it with its batch"
+    )
     add.add_argument("path", type=Path)
     command("report", cmd_report, "write the session's report")
     command("caught-up", cmd_caught_up, "mark the session as finished")

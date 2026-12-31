@@ -1,6 +1,9 @@
+import logging
 from itertools import dropwhile, takewhile
 
 from kintel.client import KaggleClient
+
+log = logging.getLogger(__name__)
 
 SEARCH_PAGES = 2
 LOOKUPS = 15
@@ -32,13 +35,16 @@ def find(client: KaggleClient, comp: str, titles: dict[str, str | None], top: in
             if ref.lower() in listed:
                 found[listed[ref.lower()]] = score
 
-    if refs:
-        search(f'"{comp}"', n_pages=SEARCH_PAGES)
-        search(f'"{comp}"', sort_by="dateUpdated")
-    for _ in range(LOOKUPS):
-        ref = middle_of_first_gap(refs[:top], {*found, *by_order(refs, found), *tried})
-        if not ref:
-            break
-        tried.add(ref)
-        search(titles[ref] or ref.split("/")[1])
+    try:
+        if refs:
+            search(f'"{comp}"', n_pages=SEARCH_PAGES)
+            search(f'"{comp}"', sort_by="dateUpdated")
+        for _ in range(LOOKUPS):
+            ref = middle_of_first_gap(refs[:top], {*found, *by_order(refs, found), *tried})
+            if not ref:
+                break
+            tried.add(ref)
+            search(titles[ref] or ref.split("/")[1])
+    except Exception as err:
+        log.warning("scores: a search failed, so some notebooks may have no score: %s", err)
     return {**by_order(refs, found), **found}

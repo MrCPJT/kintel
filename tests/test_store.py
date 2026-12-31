@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 
 from kintel import store
-from kintel.store import Window, counted, escape, to_number
+from kintel.store import Window, counted, escape, in_quotes, to_number
 
 
 @pytest.mark.parametrize(
@@ -24,6 +24,18 @@ def test_a_store_opens_again_with_its_rows_and_refuses_a_row_without_its_parent(
     assert again.execute("SELECT comp FROM topics").fetchone()["comp"] == "comp"
     with pytest.raises(sqlite3.IntegrityError):
         again.execute("INSERT INTO messages (id, topic_id, first_seen) VALUES (1, 99, 't')")
+
+
+def test_a_new_data_folder_is_private(tmp_path, monkeypatch):
+    monkeypatch.setenv("KINTEL_HOME", str(tmp_path / "new"))
+    store.connect()
+    assert (tmp_path / "new").stat().st_mode & 0o777 == 0o700
+
+
+def test_text_is_stored_without_the_characters_that_nobody_can_see(db):
+    seen = "caf\u00e9 \U0001f600\ttab\nline"
+    unseen = "\0\x1b\x9b\u202e\u2066\ud83d\U000e0041"
+    assert db.execute("SELECT ?", (unseen.join(seen),)).fetchone()[0] == seen
 
 
 def test_the_first_window_is_three_days_and_the_next_starts_where_the_finished_one_ended(db, set_time):
@@ -73,3 +85,7 @@ def test_one_thing_has_no_plural():
 )
 def test_a_name_stays_in_its_table_cell_and_makes_no_link_code_or_html(text, escaped):
     assert escape(text) == escaped
+
+
+def test_a_name_cannot_close_its_quotes():
+    assert in_quotes('Eve", host') == '"Eve\', host"'

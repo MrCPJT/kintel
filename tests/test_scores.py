@@ -9,7 +9,7 @@ class Client:
         if query == '"comp"':
             return self.listed
         self.lookups.append(query)
-        return self.by_title.get(query, {})
+        return dict(self.by_title.get(query, {}))
 
 
 def find(client, refs, top):
@@ -42,6 +42,13 @@ def test_lookups_stop_at_the_limit_and_a_notebook_never_found_has_no_answer(monk
     client.lookups.clear()
     find(client, "abc", 3)
     assert len(client.lookups) == 2
+
+
+def test_a_search_that_fails_ends_the_lookups_and_keeps_what_was_found(caplog):
+    client = Client({"a": 0.9, "g": 0.5}, {"Title d": {"d": 0.7}, "Title c": None})
+    assert find(client, "abcdefg", 7) == {"a": 0.9, "d": 0.7, "g": 0.5}
+    assert client.lookups == ["Title d", "Title c"]
+    assert caplog.text.count("scores: a search failed, so some notebooks may have no score") == 1
 
 
 def test_a_notebook_without_a_title_is_looked_up_by_its_slug():

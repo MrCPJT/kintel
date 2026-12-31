@@ -8,6 +8,7 @@ from pathlib import Path
 
 FIRST_WINDOW_DAYS = 3
 MARKUP = re.compile(r"([\\`|\[\]<])")
+HIDDEN = re.compile("[\0-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069\ud800-\udfff\U000e0000-\U000e0fff]")
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS topics (
   id INTEGER PRIMARY KEY, comp TEXT NOT NULL, title TEXT, author_name TEXT, author_username TEXT, post_date TEXT,
@@ -52,6 +53,8 @@ CREATE TABLE IF NOT EXISTS catchups (
 );
 """
 
+sqlite3.register_adapter(str, lambda text: HIDDEN.sub("", text))
+
 
 def data_folder() -> Path:
     return Path(os.environ.get("KINTEL_HOME") or "~/.local/share/kintel").expanduser().resolve()
@@ -59,7 +62,7 @@ def data_folder() -> Path:
 
 def connect() -> sqlite3.Connection:
     folder = data_folder()
-    folder.mkdir(parents=True, exist_ok=True)
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     db = sqlite3.connect(folder / "kintel.db", timeout=60)
     db.row_factory = sqlite3.Row
     db.executescript(SCHEMA)
@@ -149,3 +152,7 @@ def counted(n: int, noun: str) -> str:
 
 def escape(text: object) -> str:
     return MARKUP.sub(r"\\\1", " ".join(str(text).split()))
+
+
+def in_quotes(text: object) -> str:
+    return '"' + escape(text).replace('"', "'") + '"'

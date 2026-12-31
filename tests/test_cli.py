@@ -37,11 +37,17 @@ def test_a_session_runs_from_collect_to_caught_up(kintel, tmp_path, monkeypatch)
     assert batch.parent == tmp_path.resolve() / "extract" / "comp"
     ids = [message["id"] for message in json.loads(batch.read_text(encoding="utf-8"))]
     assert ids == [6, 5, 4]
-    claim = {"lb": 0.9, "summary": "Scores 0.9", "quote": "LB 0.9"}
-    batch.write_text(json.dumps([{"message_id": id, "claims": [claim]} for id in ids]))
-    assert kintel("claims-add", "comp", str(batch)) == ["3 claims from 3 messages stored"]
+    result, claim = batch.with_suffix(".result.json"), {"lb": 0.9, "summary": "Scores 0.9"}
+    for quote in ("LB 0.8", "LB 0.9"):
+        result.write_text(json.dumps([{"message_id": id, "claims": [{**claim, "quote": quote}]} for id in ids]))
+        if quote == "LB 0.8":
+            with pytest.raises(SystemExit, match="^kintel: message 6: quote is not in the message"):
+                kintel("claims-add", "comp", str(result))
+            assert batch.exists() and result.exists()
+    assert kintel("claims-add", "comp", str(result)) == ["3 claims from 3 messages stored"]
+    assert not any(batch.parent.iterdir()) and kintel("extract-queue", "comp") == []
     (report,) = kintel("report", "comp")
-    assert "(message 6), LB 0.9: Scores 0.9" in Path(report).read_text(encoding="utf-8")
+    assert "leaderboard, LB 0.9: Scores 0.9" in Path(report).read_text(encoding="utf-8")
     assert kintel("caught-up", "comp") == ["caught up to 2026-05-06T12:00:00 UTC"]
     with pytest.raises(SystemExit, match="^kintel: no session is open for comp; run collect first$"):
         kintel("caught-up", "comp")

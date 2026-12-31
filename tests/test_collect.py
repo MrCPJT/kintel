@@ -101,7 +101,7 @@ def test_only_pinned_and_recent_topics_are_stored(db, caplog):
     listing = [topic(1, sticky=True), topic(2, NEW), topic(3, posted=NEW), topic(4, OLD), topic(5)]
     assert collect.collect_topics(db, Kaggle(listing=listing), "comp") == {1, 2, 3}
     assert column(db, "SELECT id FROM topics ORDER BY id") == [1, 2, 3]
-    assert "topics: 5 listed, 3 of them pinned, unread or active since 2026-05-17T12:00:00" in caplog.text
+    assert "topics: 3 pinned, unread or active since 2026-05-17T12:00:00" in caplog.text
 
 
 def test_a_stored_topic_is_updated_when_it_is_unpinned_and_quiet(db):
@@ -112,8 +112,26 @@ def test_a_stored_topic_is_updated_when_it_is_unpinned_and_quiet(db):
     assert column(db, "SELECT is_sticky FROM topics") == [0]
 
 
+def test_the_listing_is_read_only_as_far_as_the_window_or_an_unread_topic_needs(db):
+    def topics(comp):
+        yield topic(1, sticky=True)
+        for day in (19, 18, 16, 12, 11, 9):
+            kaggle.read.append(day)
+            yield topic(day, datetime(2026, 5, day))
+
+    kaggle = Kaggle(topics=topics)
+    assert collect.collect_topics(db, kaggle, "comp") == {1, 18, 19}
+    assert kaggle.read == [19, 18, 16]
+    db.execute("UPDATE topics SET thread_fetched_at = 't'")
+    unread = "INSERT INTO topics (id, comp, last_comment_date, first_seen) VALUES (12, 'comp', '2026-05-12T09', 't')"
+    db.execute(unread)
+    kaggle.read.clear()
+    assert collect.collect_topics(db, kaggle, "comp") == {1, 12, 18, 19}
+    assert kaggle.read == [19, 18, 16, 12, 11]
+
+
 def test_topics_are_due_from_where_the_last_finished_window_opened(db):
-    kaggle = Kaggle(listing=[topic(day, datetime(2026, 5, day)) for day in (9, 12, 14, 18)])
+    kaggle = Kaggle(listing=[topic(day, datetime(2026, 5, day)) for day in (18, 14, 12, 9)])
     session(db, "2026-05-10T00:00:00", "2026-05-13T00:00:00", done=None)
     assert collect.collect_topics(db, kaggle, "comp") == {18}
     session(db, "2026-05-10T00:00:00", "2026-05-13T00:00:00")
@@ -177,6 +195,16 @@ def test_a_thread_that_fails_is_reported_and_stays_due_until_it_is_read(db, capl
     kaggle.broken = ()
     assert due_and_read() == {1, 2}
     assert due_and_read() == set()
+
+
+def test_a_thread_that_cannot_be_stored_does_not_stop_the_others(db, caplog):
+    threads = {1: [message(10**30)], 2: [message(20)]}
+    kaggle = Kaggle(
+        listing=[topic(1, NEW), topic(2, NEW)], thread=lambda comp, topic_id: (topic(topic_id), threads[topic_id], [])
+    )
+    collect.collect_threads(db, kaggle, "comp", collect.collect_topics(db, kaggle, "comp"))
+    assert "threads: 1 of 2 could not be read" in caplog.text
+    assert rows(db, "SELECT id, thread_fetched_at FROM topics") == [(1, None), (2, NOW)]
 
 
 def test_a_thread_read_again_takes_edits_and_deletions_and_keeps_its_authors_and_when_it_was_first_seen(db, set_time):
@@ -256,6 +284,20 @@ def test_a_failed_pull_is_logged_and_tried_again_while_kaggle_lists_the_notebook
     assert kaggle.pulled[3:] == ["a/good"]
 
 
+def test_unreadable_code_counts_as_empty_and_is_not_pulled_again(db, tmp_path, caplog):
+    def pull(ref, folder):
+        kaggle.pulled.append(ref)
+        (folder / "nb.ipynb").write_text("[]")
+        return folder / "nb.ipynb", {}
+
+    kaggle = Kaggle(recent=["a/broken"], pull=pull)
+    for _ in range(2):
+        collect.collect_notebooks(db, kaggle, "comp")
+    assert kaggle.pulled == ["a/broken"]
+    assert "the code of a/broken is unreadable, so it counts as empty" in caplog.text
+    assert rows(db, "SELECT source_hash, source_fetched_at FROM notebooks") == [("", NOW)]
+
+
 def test_downloads_go_to_a_temporary_folder_and_no_code_is_stored(db, tmp_path):
     kaggle = Kaggle(source="secret_sauce = 1\n")
     collect.run(db, kaggle, "comp")
@@ -330,7 +372,7 @@ def test_ranks_keep_kaggles_order_with_the_scores_that_were_found(db, monkeypatc
 def test_a_failed_score_search_keeps_the_ranks(db, caplog):
     collect.collect_ranks(db, Kaggle(ranked=["b/best"], scores=None), "comp")
     assert rows(db, "SELECT rank, ref, best_score FROM notebook_score_ranks") == [(1, "b/best", None)]
-    assert "scores: the search failed, so the ranks have no scores: 503" in caplog.text
+    assert "scores: a search failed, so some notebooks may have no score: 503" in caplog.text
 
 
 @pytest.mark.parametrize(

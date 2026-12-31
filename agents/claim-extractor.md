@@ -20,8 +20,8 @@ Each claim is an object with these fields:
 - `technique`: the short general name most people use for it, in lower case, such as `lora`, `groupkfold` or `pseudo-labelling`, or null. The report counts how many authors use the same name.
 - `cv`, `lb`: numbers the author states for their own work, or null. Scores they quote for someone else's notebook go in the summary, not here. Never infer or round them.
 - `summary`: one plain sentence saying what is claimed and its effect, specific enough to stand alone.
-- `quote`: the shortest exact phrase from the message that supports the claim, at most 20 words.
+- `quote`: the shortest exact phrase from the message's `markdown` that supports the claim, at most 15 words. The thread title and the parent comment do not count.
 
 Write `cv` and `lb` as numbers and every other field as text. Only `technique`, `cv` and `lb` may be null.
 
-Only record what the message states. Do not judge whether a claim is true. Reply with one line giving the number of messages and claims written.
+Only record what the message states. Do not judge whether a claim is true. Reply only `WROTE <result path>`.
