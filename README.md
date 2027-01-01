@@ -33,7 +33,7 @@ Claude gives you a summary with links. It is written from a report that you can 
 - Read message 4035 (topic 391). Its author claims LB 0.921, which would place in the top 10% of 1,204 teams.
 ```
 
-The two notebook lines compare with your last session, so a first report has neither. A claimed score is listed only if it also beats the best public score that Kintel found, because many posts quote a public notebook's own score. Below the list come the leaderboard, the top 25 notebooks with their inputs, the other notebooks that are new or changed, the claims people made, the techniques that several people report, and the new posts in full. With 1,000 teams or more, the leaderboard shows where the medal cut-offs would fall. The report also says how much of its code each notebook shares with an earlier one, so you can skip the near copies.
+The two notebook lines compare with your last session, so a first report has neither. A claimed score is listed only if it also beats the best public score that Kintel found, because many posts quote a public notebook's own score. A public score that beats first place does not count, because it may come from another competition. Below the list come the leaderboard, the top 25 notebooks with their inputs, the other notebooks that are new or changed, the claims people made, the techniques that several people report, and the new posts in full. With 1,000 teams or more, the leaderboard shows where the medal cut-offs would fall. The report also says how much of its code each notebook shares with an earlier one, so you can skip the near copies.
 
 ## How it works
 
@@ -73,13 +73,13 @@ claude --plugin-dir path/to/kintel
 - Kaggle gives only a display name with a reply (seen in December 2026), and anyone can take a name. Where a host label or leaderboard position rests on a name alone, the report says `name matches`.
 - Kintel reads a thread again only after a new comment, so it can miss an edit to an older post, even a host's.
 - A notebook's score is its best over an unknown number of tries, and Kaggle does not say which competition it comes from. The report marks a score that beats first place, and one it could not find.
-- Any Kaggle user can write a post aimed at the model that reads it. The extraction agent has only the Read and Write tools, but Claude itself reads the report with whatever tools you gave it. Keep permission prompts on, and refuse a write outside Kintel's folder.
+- Any Kaggle user can write a post aimed at the model that reads it. The extraction agent has only the Read and Write tools, but Claude itself reads the report with whatever tools you gave it. Keep permission prompts on, and refuse any read or write outside Kintel's folder.
 
 ## Terms and data
 
 - Kintel is not affiliated with Kaggle or endorsed by it. It uses only the official `kaggle` package and your own API token.
 - Kaggle's [terms](https://www.kaggle.com/terms) allow personal, non-commercial use of its content. They bar scraping, and storing a significant portion of the content. Kintel does not check that you stay within them, so read the terms and the competition's rules yourself.
 - The store is in `~/.local/share/kintel`, or in `KINTEL_HOME` if you set it. It holds other people's posts, names and scores, so do not republish it, and delete the folder when you are done.
-- A session sends to Claude what the report holds, which is forum posts, names, leaderboard positions, and the titles, inputs and scores of notebooks. Claude Code keeps its own record of each session, so deleting the store does not delete that.
+- A session sends to Claude what the report holds, and the start of any older comment that a new post answers. That is forum posts, names, leaderboard positions, and the titles, inputs and scores of notebooks. Claude Code keeps its own record of each session, so deleting the store does not delete that.
 
 Released under the [MIT licence](LICENSE).

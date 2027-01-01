@@ -43,7 +43,7 @@ kintel claims-add <slug> "<result path>"
 
 `claims-add` deletes a batch and its result once they are stored. From a file with a wrong record it stores nothing, and names the problem. Fix that record with the Edit tool, against the message.
 
-Then run `extract-queue` once more, because an agent can leave a message out, and one that is still unread when the session closes is never offered again.
+Then run `extract-queue` once more, because an agent can leave a message out, and one that is still unread when the session closes is never offered again. Leave those that the user chose not to read.
 
 ## 3. Write the report
 

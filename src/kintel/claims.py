@@ -14,7 +14,7 @@ PARENT_CHARS = 400
 NUMBER = re.compile(r"(\d*\.?\d+(?:e[+-]?\d+)?)(\s*(?:%|percent))?", re.IGNORECASE)
 LINK = re.compile(r"!?\[([^\[\]]*)\]\([^()]*\)")
 MARKS = re.compile(r"[*_`~\\\[\]]|^[^\S\n]*[>#]+", re.MULTILINE)
-PUNCTUATION = str.maketrans("‘’“”–—−", "''\"\"---")
+PUNCTUATION = str.maketrans("‘’“”–—−", "''\"\"---", "\u00ad\u200b\u200c\u200d\u200e\u200f\u2060\ufeff")
 
 
 def queue(db: sqlite3.Connection, comp: str, window: Window) -> list[dict]:

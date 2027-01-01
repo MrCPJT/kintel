@@ -167,3 +167,8 @@ def test_adding_a_message_again_replaces_its_claims(db, add):
 )
 def test_a_score_has_to_be_in_the_message_in_some_usual_form(text, score, stated):
     assert claims.states(text, score) is stated
+
+
+def test_a_quote_may_leave_out_a_character_that_nobody_can_see(db, add):
+    post(db, 12, "My CV\u200b is 0.91")
+    assert add({"message_id": 12, "claims": [claim(quote="My CV is 0.91", cv=0.91)]}) == (1, 1)
