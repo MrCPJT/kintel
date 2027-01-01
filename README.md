@@ -18,7 +18,7 @@ You need macOS or Linux, [Claude Code](https://code.claude.com/docs), [uv](https
 
 If the last command is missing, run `/reload-plugins` first.
 
-`<slug>` is the part of the competition's URL after `/competitions/`. The first session covers the last three days, and each later one starts where the last finished one ended. Kintel makes about one request every two seconds, so a first session on a busy competition takes about ten minutes.
+`<slug>` is the part of the competition's URL after `/competitions/`. The first session covers the last three days, and each later one starts where the last finished one ended. Kintel makes about one request every two seconds, so a first session on a busy competition takes about 12 minutes.
 
 ## What you get
 
@@ -34,6 +34,16 @@ Claude gives you a summary with links. It is written from a report that you can 
 ```
 
 The two notebook lines compare with your last session, so a first report has neither. A claimed score is listed only if it also beats the best public score that Kintel found, because many posts quote a public notebook's own score. A public score that beats first place does not count, because it may come from another competition. Below the list come the leaderboard, the top 25 notebooks with their inputs, the other notebooks that are new or changed, the claims people made, the techniques that several people report, and the new posts in full. With 1,000 teams or more, the leaderboard shows where the medal cut-offs would fall. The report also says how much of its code each notebook shares with an earlier one, so you can skip the near copies.
+
+## Evidence
+
+On 31 December 2026 four separate first sessions, two of them on a slightly earlier prompt, read the same 187 posts from one live competition. These are the project's own tests.
+
+| Measure | Result |
+|---|---|
+| Agreement | On average two sessions shared 95% of the posts with a claim, 80% of the leaderboard scores, 72% of the cross-validation scores and 30% of the technique names |
+| Quotes | In a test the day before, 406 of 409 claims had a quote that is in the post. The code refused the other three |
+| Cost and time | Each of the four read about 200 new posts in 11 to 13 minutes, and cost $1.11 to $1.36 at API prices with Claude Opus 5.5 as the main model. A session with nothing new cost $0.30 |
 
 ## How it works
 
@@ -65,10 +75,10 @@ claude --plugin-dir path/to/kintel
 
 ## Good to know
 
-- Kintel has been run in full on one live competition, and its Python steps on four others, all on macOS. Linux has had only the unit tests, and Windows is untested. A first session cost between $1 and $1.40 at API prices with Opus as the main model, and a quiet one about $0.30.
+- Kintel has been run in full on one live competition, and its Python steps on four others, all on macOS. Linux has had only the unit tests, and Windows is untested.
 - A claim is a model's one-line summary of what someone said. Kintel checks that its quote and any score are in the message. It cannot tell whose score it is, or whether the claim is true.
 - The Act rules are simple cut-offs. Neither they nor the claim extraction has been measured against a person's reading yet.
-- The model may name one technique in several ways, so the list of techniques can miss one or count too few of its authors.
+- The model often names one technique in several ways, so the list of techniques can miss one or count too few of its authors.
 - Kintel takes the authors of pinned threads for hosts, which can be wrong, so open a host's post on Kaggle before you rely on it.
 - Kaggle gives only a display name with a reply (seen in December 2026), and anyone can take a name. Where a host label or leaderboard position rests on a name alone, the report says `name matches`.
 - Kintel reads a thread again only after a new comment, so it can miss an edit to an older post, even a host's.
